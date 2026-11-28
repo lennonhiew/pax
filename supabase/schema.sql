@@ -126,13 +126,15 @@ end $$;
 drop function if exists public.pax_status(text, text, text, text);
 create or replace function public.pax_status(p_id text, p_person text, p_status text, p_token text default null, p_amount numeric default null) returns void
 language plpgsql security definer set search_path = public as $$
-declare cur text;
+declare cur text; strict_mode boolean;
 begin
   select status into cur from pax_people where bill_id = p_id and id = p_person;
   if not found then raise exception 'That person is not on this bill.'; end if;
   if p_status not in ('pending', 'sent', 'paid') then raise exception 'Bad status.'; end if;
-  -- A confirmed payer may go back to sent (they paid the extra after the bill changed), never to pending.
-  if p_status = 'paid' or (cur = 'paid' and p_status = 'pending') then perform pax_check(p_id, p_token); end if;
+  -- By default friends are trusted: "I have paid" marks them paid at once. With doc.confirm the host
+  -- confirms each payment, and only the host can set or undo "paid".
+  select coalesce((doc ->> 'confirm')::boolean, false) into strict_mode from pax_bills where id = p_id;
+  if strict_mode and (p_status = 'paid' or (cur = 'paid' and p_status = 'pending')) then perform pax_check(p_id, p_token); end if;
   update pax_people set status = p_status,
     paid_amount = case when p_status = 'pending' then null else coalesce(p_amount, paid_amount) end
   where bill_id = p_id and id = p_person;

@@ -263,6 +263,7 @@ button.row:active, a.row:active { background: var(--fill); }
 .collect-bar { height: 6px; border-radius: 3px; background: var(--fill); overflow: hidden; margin: 0 4px; }
 .collect-bar i { display: block; height: 100%; border-radius: 3px; background: var(--switch); transition: width 500ms var(--ease); }
 .warn-text { color: var(--red); font-weight: 500; }
+.group-label.warn-label { color: var(--red); }
 .game-row > .i:first-child { color: var(--muted); }
 .game-row .text-btn { padding-right: 0; }
 .people .row { gap: 12px; }
@@ -357,6 +358,11 @@ button.row:active, a.row:active { background: var(--fill); }
 .qr-thumb { width: 48px; height: 48px; border-radius: 10px; background: #fff; display: grid; place-items: center; color: var(--muted); overflow: hidden; box-shadow: inset 0 0 0 0.5px var(--line); }
 @media (prefers-color-scheme: dark) { .qr-thumb { background: var(--card); } .qr-thumb .qr, .qr-thumb img { background: #fff; } }
 .qr-thumb .qr, .qr-thumb img { width: 48px; height: 48px; object-fit: cover; }
+.pay-steps { text-align: left; margin: 0 4px 16px 24px; color: var(--text2); font-size: 15px; line-height: 21px; letter-spacing: -0.016em; }
+.pay-steps li + li { margin-top: 4px; }
+.pay-steps li::marker { color: var(--muted); font-variant-numeric: tabular-nums; }
+.btn.nudge-in { animation: nudge-in 420ms var(--ease); }
+@keyframes nudge-in { 40% { transform: scale(1.03); } }
 .pay-to { font-size: 15px; color: var(--text2); letter-spacing: -0.016em; margin-top: 4px; }
 .pay-amt { font-family: var(--display); font-size: 56px; line-height: 60px; font-weight: 600; letter-spacing: -0.04em; margin: 4px 0 20px; }
 

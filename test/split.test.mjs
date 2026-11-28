@@ -177,4 +177,18 @@ const posBill = { people: [{ id: "a", name: "You" }, { id: "b", name: "Friend" }
 const pr = compute(posBill);
 assert.equal(pr.total, 58.35);
 assert.equal(pr.people[0].pay, 37.82); // 32.60 × 1.16, as worked out by hand from the screen
+// DuitNow QR with the amount filled in.
+const { crc16, isEmv, withAmount } = await import("../site/duitnow.js");
+assert.equal(crc16("123456789"), "29B1"); // CRC-16/CCITT-FALSE check value
+const fld = (id, v) => id + String(v.length).padStart(2, "0") + v;
+const body = fld("00", "01") + fld("01", "11") + fld("26", fld("00", "MY.COM.PAYNET") + fld("01", "TEST1234")) + fld("52", "0000") + fld("53", "458") + fld("58", "MY") + fld("59", "LEON TEST") + fld("60", "KUALA LUMPUR") + "6304";
+const staticQr = body + crc16(body);
+assert.equal(isEmv(staticQr), true);
+assert.equal(isEmv(staticQr.slice(0, -1) + "0"), false); // broken checksum is left alone
+const dyn = withAmount(staticQr, 37.8);
+assert.equal(dyn.amount, true);
+assert.ok(dyn.payload.includes("010212") && dyn.payload.includes("540537.80"));
+assert.equal(isEmv(dyn.payload), true);
+assert.equal(withAmount(dyn.payload, 12.5).payload.match(/54(\d\d)/)[0], "5405"); // re-amounting replaces 54
+assert.deepEqual(withAmount("not a duitnow qr", 5), { payload: "not a duitnow qr", amount: false });
 console.log("all split + parser tests pass");

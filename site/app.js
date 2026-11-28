@@ -3,6 +3,7 @@ import { compute, money, signed, STAKES, fees as feeList, feeLines, feesFromScan
 import { icon } from "./icons.js";
 import { esc, sheet, toast, buzz, $, $$, confirmSheet, qrSvg, qrPng, readQr, saveBlob, copy, autofocus, pickFile, touch } from "./ui.js";
 import { CONFIG } from "./config.js";
+import { withAmount } from "./duitnow.js";
 
 // ---------- Local memory: bills this phone has opened, the host token, who "me" is ----------
 const store = {
@@ -49,7 +50,13 @@ function route() {
     if (!S.sel.size && meId()) S.sel.add(meId());
     setLocal(S.id, { title: b.doc.title, total: compute(b).total });
     render();
-    if (first && !meId()) whoAreYou();
+    if (first && !meId()) {
+      // This phone already knows its owner's name from an earlier bill: if the host added them, go straight in.
+      const known = store.get("name", "").trim().toLowerCase();
+      const match = known && b.people.find((p) => p.name.trim().toLowerCase() === known);
+      if (match) { setLocal(S.id, { me: match.id }); S.sel = new Set([match.id]); render(); }
+      else whoAreYou();
+    }
   }, (on) => { S.live = on; const d = $(".live"); d && d.classList.toggle("off", !on); });
 }
 addEventListener("hashchange", route);
@@ -265,6 +272,7 @@ function chargesEditor(doc) {
       <input class="row-input num" data-receipt-total inputmode="decimal" placeholder="0.00" value="${doc.receiptTotal ? money(doc.receiptTotal) : ""}"></label>
   </div>
   <h3 class="group-label">Getting paid</h3><div class="group">
+    <label class="row"><span class="row-main"><span class="row-title">Confirm each payment myself</span><span class="row-sub">Off: friends are marked paid as soon as they tap I have paid</span></span><input type="checkbox" class="switch" data-confirm ${doc.confirm ? "checked" : ""}></label>
     <button class="row" data-payee><span class="row-main"><span class="row-title">Payment details</span><span class="row-sub">${payeeSummary(doc)}</span></span>${icon("next", 18)}</button>
   </div>`;
 }
@@ -282,9 +290,10 @@ function splitTab(c, payee) {
   const got = others.filter((p) => p.status === "paid").reduce((a, p) => a + Math.min(p.pay, Number(p.paid ?? p.pay)), 0);
   const owed = others.reduce((a, p) => a + p.pay, 0);
   const loser = c.people.find((p) => p.id === doc.game?.loserId);
-  const roundGap = r2(c.shareSum - c.total);
+  const roundGap = c.unassigned > 0 ? 0 : r2(c.shareSum - c.total); // only meaningful once every dish is claimed
+  const open = c.even ? [] : c.unclaimedItems;
   return `
-    <div class="group people">${c.people.map((p, k) => `
+    <div class="group people">${orderForHost(c.people, payee).map((p) => [p, c.people.indexOf(p)]).map(([p, k]) => `
       <button class="row" data-who="${p.id}">
         ${avatar(p, k, 36)}
         <span class="row-main"><span class="row-title">${esc(p.name)}${p.id === meId() ? ' <span class="you">you</span>' : ""}</span>
@@ -292,6 +301,9 @@ function splitTab(c, payee) {
         <span class="amt"><span class="num">${rm(p.pay)}</span>${p === payee ? '<span class="state">Collects</span>' : p.treatedBy ? '<span class="state">Treated</span>' : statusTag(p)}</span>
       </button>`).join("")}
     </div>
+    ${open.length ? `<h3 class="group-label warn-label">Nobody has claimed yet · ${rm(c.unassigned)}</h3>
+    <div class="group">${open.map((it) => `<div class="row"><span class="row-main"><span class="row-title">${esc(it.name)}</span></span><span class="num">${money(it.price)}</span></div>`).join("")}</div>
+    <p class="group-foot">Ask whoever had these to tick them, or tick them for a friend on the Receipt tab</p>` : ""}
     ${payee && owed > 0 ? `<div class="collect"><div class="collect-bar"><i style="width:${Math.min(100, (got / owed) * 100)}%"></i></div>
       <p class="foot left">${esc(payee.name)} has received ${rm(got)} of ${rm(owed)}${Math.abs(roundGap) >= 0.01 && doc.charges?.round ? `. Rounding to 5 sen makes the shares ${roundGap > 0 ? `${rm(roundGap)} more` : `${rm(-roundGap)} less`} than the bill` : ""}</p></div>` : ""}
     ${meId() === doc.payee?.personId ? "" : `<div class="stack pad-x"><button class="btn wide" data-summary>${icon("message")} Send the split to WhatsApp</button></div>`}
@@ -303,10 +315,17 @@ function splitTab(c, payee) {
     </div>`;
 }
 
+// Collector first, then who still owes, then who is done.
+function orderForHost(people, payee) {
+  const rank = (p) => (p === payee ? 0 : p.treatedBy || p.pay <= 0 ? 3 : p.status === "paid" && p.diff <= 0.004 ? 2 : 1);
+  return [...people].sort((a, b) => rank(a) - rank(b));
+}
+
 function personLine(p, payee, c) {
   if (p === payee) return p.treating ? `Paid the restaurant, treating ${esc(p.treating.join(", "))}` : "Paid the restaurant";
   if (p.treatedBy) return `${esc(p.treatedBy)} is treating`;
-  const bits = [c.even ? "Even share" : !p.items.length ? "No dishes yet" : `${p.items.length} ${p.items.length === 1 ? "dish" : "dishes"}`];
+  const dishes = p.items.map((it) => it.name.replace(/\s*\+.*$/, "") + (it.of > 1 ? ` ÷${it.of}` : "")).join(", ");
+  const bits = [c.even ? "Even share" : !p.items.length ? "No dishes yet" : esc(dishes.length > 60 ? dishes.slice(0, 58) + "…" : dishes)];
   if (p.treating) bits.push(`treating ${esc(p.treating.join(", "))}`);
   if (p.id === S.bill.doc.game?.loserId) bits.push("lost the game");
   if (p.diff > 0.004) bits.push(`<b class="warn-text">owes ${rm(p.diff)} more</b>`);
@@ -324,10 +343,10 @@ function dock(me, payee) {
   if (me === payee) {
     const others = S.calc.people.filter((p) => p !== payee && !p.treatedBy && p.pay > 0);
     const n = others.filter((p) => p.status === "paid" && p.diff <= 0.004).length;
-    const done = others.length && n === others.length;
+    const done = others.length && n === others.length && S.calc.unassigned <= 0;
     return `<div class="dock"><span class="dock-main"><span class="dock-label">${done ? "Everyone has paid" : "Paid you"}</span><span class="num big">${n} of ${others.length}</span></span>
-      ${S.tab === "receipt" && S.calc.unassigned > 0
-        ? `<button class="btn primary" data-share>${icon("share")} Invite</button>`
+      ${S.calc.unassigned > 0
+        ? `<button class="btn primary" data-invite>${icon("message")} Send to group</button>`
         : `<button class="btn primary" data-summary>${icon("message")} Send split</button>`}</div>`;
   }
   if (me.treatedBy) return `<div class="dock"><span class="dock-main"><span class="dock-label">${esc(me.treatedBy)} is treating you</span><span class="num big">${rm(0)}</span></span></div>`;
@@ -362,6 +381,7 @@ app.addEventListener("click", async (e) => {
   if ("addPerson" in d) return addPerson();
   if ("edit" in d) { S.editing = !S.editing; return render(); }
   if ("share" in d) return shareSheet();
+  if ("invite" in d) return invite();
   if ("scan" in d) return scan();
   if ("manual" in d) { S.editing = true; render(); return $("[data-new-name]")?.focus(); }
   if (d.del) return saveItems(S.bill.doc.items.filter((i) => i.id !== d.del));
@@ -379,6 +399,7 @@ app.addEventListener("click", async (e) => {
 
 app.addEventListener("change", (e) => {
   const t = e.target;
+  if ("confirm" in t.dataset) { S.bill.doc.confirm = t.checked; return save(S.bill.doc, true); }
   if (t.dataset.charge) { const doc = S.bill.doc; doc.charges = { ...doc.charges, [t.dataset.charge]: t.checked }; return save(doc); }
   if ("receiptTotal" in t.dataset) { S.bill.doc.receiptTotal = parseMoney(t.value) || null; return save(S.bill.doc); }
   const row = t.closest(".e-row:not(.new)");
@@ -466,9 +487,14 @@ function whoAreYou() {
     <h2 class="sheet-title">Who are you</h2>
     ${people.length ? `<div class="group in-sheet">${people.map((p) => `<button class="row" data-pick="${p.id}"><span class="row-title">${esc(p.name)}</span>${icon("next", 18)}</button>`).join("")}</div>` : ""}
     <label class="field"><span>${people.length ? "Not on the list" : "Your name"}</span><input name="n" maxlength="24" value="${esc(store.get("name", ""))}" placeholder="Your name" enterkeyhint="go"></label>
-    <button class="btn primary wide" data-go>Join</button></div>`);
+    <button class="btn primary wide" data-go>${store.get("name", "") ? `Join as ${esc(store.get("name", ""))}` : "Join"}</button></div>`);
   const inp = $("[name=n]", s);
-  const pickMe = (id) => { setLocal(S.id, { me: id }); S.sel = new Set([id]); s.close(); render(); };
+  inp.oninput = () => { $("[data-go]", s).textContent = inp.value.trim() ? `Join as ${inp.value.trim()}` : "Join"; };
+  const pickMe = (id) => {
+    const name = S.bill.people.find((p) => p.id === id)?.name;
+    if (name) store.set("name", name); // next bill: straight in
+    setLocal(S.id, { me: id }); S.sel = new Set([id]); s.close(); render();
+  };
   $$("[data-pick]", s).forEach((b) => (b.onclick = () => pickMe(b.dataset.pick)));
   const go = async () => {
     if (!inp.value.trim()) return inp.focus();
@@ -481,6 +507,16 @@ function whoAreYou() {
   };
   $("[data-go]", s).onclick = go;
   inp.onkeydown = (e) => e.key === "Enter" && go();
+}
+
+// The group-chat invite: the phone's share sheet (WhatsApp is in it), or WhatsApp Web on a computer.
+function invite() {
+  const d = S.bill.doc;
+  const payee = S.bill.people.find((p) => p.id === d.payee?.personId)?.name;
+  const text = `${d.title}: tick what you had and pay ${payee || "me"} here`;
+  const url = linkFor(S.id);
+  if (touch && navigator.share) return navigator.share({ text, url }).catch(() => {});
+  window.open(`https://wa.me/?text=${encodeURIComponent(`${text} ${url}`)}`, "_blank", "noopener");
 }
 
 function shareSheet() {
@@ -593,8 +629,12 @@ function reviewScan(res) {
       <label class="row"><input type="checkbox" class="check" data-f="${k}" checked><span class="row-main"><span class="row-title">${esc(feeLabel(f))}</span><span class="row-sub">${esc(feeHow(f))}</span></span><span class="num">${signed(feeAmt[k].amt)}</span></label>`).join("")}</div>
       ${res.total ? `<p class="sheet-note left ${Math.abs(total - res.total) > 0.02 ? "warn" : ""}">${Math.abs(total - res.total) > 0.02 ? `Works out to RM ${money(total)}, receipt says RM ${money(res.total)}. Check the charges after adding` : `Works out to RM ${money(total)}, same as the receipt`}</p>` : ""}`
       : `<p class="sheet-note left">No service charge or tax found on the receipt. Your current charges stay as they are</p>`}
-    <button class="btn primary wide" data-go>Add to bill</button></div>`, { tall: true });
-  $("[data-go]", s).onclick = async () => {
+    <div class="stack"><button class="btn primary wide" data-go-send>${icon("message")} Add and send to group</button><button class="btn plain wide" data-go>Add only</button></div></div>`, { tall: true });
+  // Share first, while the tap still counts as a tap (phones only open the share sheet from one).
+  $("[data-go-send]", s).onclick = () => { invite(); add(false); };
+  $("[data-go]", s).onclick = () => add(true);
+  // After sending, the host lands on the claim screen to tick their own dishes; "Add only" stays in edit mode.
+  const add = async (edit) => {
     const keep = $$("[data-k]", s).filter((c) => c.checked).map((c) => res.items[c.dataset.k]);
     const doc = S.bill.doc;
     doc.items = [...doc.items, ...keep.map((i) => ({ id: api.rid(6), name: i.name, price: i.price }))];
@@ -602,7 +642,7 @@ function reviewScan(res) {
     // The receipt is the truth for charges: replace the defaults with what it printed.
     if (fees.length) doc.fees = fees.filter((f, k) => $(`[data-f="${k}"]`, s).checked);
     s.close();
-    S.editing = true;
+    S.editing = edit;
     render();
     await save(doc, true);
   };
@@ -724,48 +764,69 @@ function paySheet() {
   let way = store.get("way", "tng");
   if (!ways.some(([k]) => k === way)) way = ways[0]?.[0];
   const pname = esc(payee?.name || "the payer");
+  // The amount goes inside the QR when it is a standard DuitNow QR, so nobody types it.
+  const qr = (k) => (pay[k]?.qr ? withAmount(pay[k].qr, amount) : { payload: null, amount: false });
   // Safari only opens the share sheet straight from a tap, so the QR image is made before the tap.
   const files = {};
   const prepare = async (k) => {
     if (!k || files[k]) return;
-    const name = `pay-${(payee?.name || "qr").toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${k}.png`;
-    const blob = pay[k].qr ? await qrPng(pay[k].qr, `${payee?.name || ""} · ${k === "tng" ? "TNG eWallet" : "Maybank"}`) : await (await fetch(pay[k].img)).blob();
+    const name = `pay-${(payee?.name || "qr").toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${money(amount)}.png`;
+    const q = qr(k);
+    const blob = q.payload ? await qrPng(q.payload, `${payee?.name || ""} · ${rm(amount)}`) : await (await fetch(pay[k].img)).blob();
     files[k] = new File([blob], name, { type: blob.type || "image/png" });
   };
-  const body = () => `<div class="sheet-body center">
+  const status = doc.confirm ? "sent" : "paid";
+  let left = 0;
+  const body = () => {
+    const q = way ? qr(way) : null;
+    return `<div class="sheet-body center">
     <p class="pay-to">${extra ? `The bill changed after you paid ${rm(me.paid)}. Pay ${pname} the difference` : `Pay ${pname}`}</p>
     <p class="pay-amt num">${rm(amount)}</p>
-    ${S.calc.unassigned > 0 ? `<p class="sheet-note warn">${rm(S.calc.unassigned)} of dishes nobody has claimed yet. If some were yours, claim them first so you pay the right amount</p>` : ""}
+    ${S.calc.unassigned > 0 ? `<p class="sheet-note warn">${rm(S.calc.unassigned)} of dishes nobody has claimed yet. If some were yours, claim them first</p>` : ""}
     ${ways.length > 1 ? `<div class="seg small">${ways.map(([k, l]) => `<button class="${k === way ? "on" : ""}" data-way="${k}">${l}</button>`).join("")}</div>` : ""}
-    ${way ? `<div class="qr-card">${pay[way].qr ? qrSvg(pay[way].qr, 232) : `<img class="qr" src="${pay[way].img}" alt="${pname}'s QR">`}</div>
-      <p class="sheet-note">Save the QR, then in ${way === "tng" ? "TNG eWallet" : "MAE or Maybank2u"} tap Scan and pick it from your photos. Enter ${rm(amount)}</p>
-      <div class="row-btns"><button class="btn" data-save-qr>${icon("download")} Save QR</button><button class="btn" data-copy-amt>${icon("copy")} Copy amount</button></div>`
+    ${way ? `<div class="qr-card">${q.payload ? qrSvg(q.payload, 232) : `<img class="qr" src="${pay[way].img}" alt="${pname}'s QR">`}</div>
+      <ol class="pay-steps">
+        <li>Save the QR${q.amount ? `. ${rm(amount)} is already inside it` : ""}</li>
+        <li>In ${way === "tng" ? "TNG eWallet" : "MAE"}, tap Scan, then the photo icon, and pick it${q.amount ? "" : `. Enter ${rm(amount)}`}</li>
+        <li>Come back here, it marks you as paid</li>
+      </ol>
+      <div class="row-btns"><button class="btn primary" data-save-qr>${icon("download")} Save QR</button>${way === "tng" && touch ? `<a class="btn" href="tngdwallet://" data-open-app>Open TNG</a>` : ""}</div>`
       : `<p class="sheet-note">${pname} has not added a QR. Pay them the way you usually do</p>`}
     ${pay.duitnow || pay.acct ? `<div class="group in-sheet left">
-      ${pay.duitnow ? `<button class="row" data-copy-v="${esc(pay.duitnow)}"><span class="row-main"><span class="row-title num">${esc(pay.duitnow)}</span><span class="row-sub">DuitNow transfer, works from any bank or e-wallet</span></span>${icon("copy", 18)}</button>` : ""}
-      ${pay.acct ? `<button class="row" data-copy-v="${esc(pay.acct)}"><span class="row-main"><span class="row-title num">${esc(pay.acct)}</span><span class="row-sub">Maybank account</span></span>${icon("copy", 18)}</button>` : ""}
+      ${pay.duitnow ? `<button class="row" data-copy-v="${esc(pay.duitnow)}"><span class="row-main"><span class="row-title num">${esc(pay.duitnow)}</span><span class="row-sub">DuitNow transfer from any bank or e-wallet. Tap to copy</span></span>${icon("copy", 18)}</button>` : ""}
+      ${pay.acct ? `<button class="row" data-copy-v="${esc(pay.acct)}"><span class="row-main"><span class="row-title num">${esc(pay.acct)}</span><span class="row-sub">Maybank account. Tap to copy</span></span>${icon("copy", 18)}</button>` : ""}
     </div>` : ""}
-    <button class="btn primary wide" data-paid ${me.status === "sent" && !extra ? "disabled" : ""}>${me.status === "sent" && !extra ? `Sent. ${pname} will confirm` : `I have paid ${rm(amount)}`}</button>
-    ${me.status === "sent" && !extra ? `<button class="btn plain wide" data-undo>Not yet, undo</button>` : ""}
+    <button class="btn ${way ? "" : "primary"} wide" data-paid>I have paid ${rm(amount)}</button>
   </div>`;
-  const s = sheet(body(), { tall: true });
+  };
+  const s = sheet(body(), { tall: true, onClose: () => document.removeEventListener("visibilitychange", onVis) });
   prepare(way);
+  // Back from the wallet app: ask once, one tap.
+  const onVis = () => {
+    if (document.visibilityState === "hidden") { left = Date.now(); return; }
+    if (left && Date.now() - left > 2500) {
+      const b = $("[data-paid]", s);
+      if (b) { b.classList.add("primary", "nudge-in"); b.textContent = `Done? Tap to mark ${rm(amount)} as paid`; b.scrollIntoView({ block: "center" }); buzz(15); }
+    }
+  };
+  document.addEventListener("visibilitychange", onVis);
   const wire = () => {
     $$("[data-way]", s).forEach((b) => (b.onclick = () => { way = b.dataset.way; store.set("way", way); prepare(way); s.innerHTML = '<div class="grab"></div>' + body(); wire(); }));
     const sq = $("[data-save-qr]", s);
     if (sq) sq.onclick = () => {
       const file = files[way];
       if (!file) return toast("One moment, getting the QR ready");
+      navigator.clipboard?.writeText(money(amount)).catch(() => {}); // in case the app asks for the amount
       if (navigator.canShare?.({ files: [file] })) navigator.share({ files: [file] }).catch(() => {});
       else saveBlob(file, file.name);
     };
-    const ca = $("[data-copy-amt]", s);
-    if (ca) ca.onclick = () => copy(money(amount), `${money(amount)} copied`);
     $$("[data-copy-v]", s).forEach((b) => (b.onclick = () => copy(b.dataset.copyV)));
-    const pd = $("[data-paid]", s);
-    if (pd) pd.onclick = async () => { s.close(); await setStatus(me.id, "sent"); buzz(20); toast(`Marked as paid. ${payee?.name || "They"} will confirm`); };
-    const un = $("[data-undo]", s);
-    if (un) un.onclick = async () => { s.close(); await setStatus(me.id, "pending"); };
+    $("[data-paid]", s).onclick = async () => {
+      s.close();
+      await setStatus(me.id, status);
+      buzz([20, 40, 20]);
+      toast(status === "paid" ? `Paid. ${payee?.name || "They"} can see it now` : `Marked as paid. ${payee?.name || "They"} will confirm`);
+    };
   };
   wire();
 }

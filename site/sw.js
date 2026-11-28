@@ -1,7 +1,9 @@
-// Network first so a new version shows up at once; the cache keeps the app opening with no signal.
-const CACHE = "pax-v3";
-const SHELL = ["./", "index.html", "style.css", "app.js", "api.js", "config.js", "split.js", "ui.js", "icons.js", "games.js", "ocr.js",
-  "vendor/supabase.js", "vendor/qrcode.js", "icon.svg", "manifest.webmanifest"];
+// Opens instantly from the phone's own copy, and fetches the newest version in the background for next time.
+// The page itself (the bill link) still goes to the network first. Bump CACHE on every deploy: the new
+// worker then downloads a complete, matching set of files before it takes over.
+const CACHE = "pax-v4";
+const SHELL = ["./", "index.html", "style.css", "app.js", "api.js", "config.js", "split.js", "ui.js", "icons.js", "duitnow.js",
+  "games.js", "ocr.js", "vendor/supabase.js", "vendor/qrcode.js", "icon.svg", "manifest.webmanifest"];
 
 self.addEventListener("install", (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL))); self.skipWaiting(); });
 self.addEventListener("activate", (e) => {
@@ -11,8 +13,16 @@ self.addEventListener("activate", (e) => {
 self.addEventListener("fetch", (e) => {
   const u = new URL(e.request.url);
   if (e.request.method !== "GET" || u.origin !== location.origin) return;
-  e.respondWith(fetch(e.request).then((r) => {
+  const fresh = fetch(e.request).then((r) => {
     if (r.ok) { const copy = r.clone(); caches.open(CACHE).then((c) => c.put(e.request, copy)); }
     return r;
-  }).catch(() => caches.match(e.request, { ignoreSearch: true })));
+  });
+  if (e.request.mode === "navigate") {
+    e.respondWith(fresh.catch(() => caches.match(e.request, { ignoreSearch: true }).then((r) => r || caches.match("index.html"))));
+    return;
+  }
+  e.respondWith(caches.match(e.request, { ignoreSearch: true }).then((hit) => {
+    if (hit) { e.waitUntil(fresh.catch(() => {})); return hit; }
+    return fresh;
+  }));
 });

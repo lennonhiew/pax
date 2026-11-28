@@ -9,22 +9,31 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="Pax">
-  <meta name="description" content="Split the bill at the table. Scan the receipt, claim dishes on your own phone, pay by TNG or Maybank">
+  <meta name="description" content="Split the bill fairly. Tick what you had and pay by TNG or Maybank">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icon-180.png">
   <title>Pax</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,200..700&display=swap">
+  <!-- Start the database connection and every app file at once, instead of one after another. -->
+  <link rel="preconnect" href="https://tmhzfcphtbbaiuxsfzzo.supabase.co" crossorigin>
+  <link rel="modulepreload" href="app.js">
+  <link rel="modulepreload" href="api.js">
+  <link rel="modulepreload" href="split.js">
+  <link rel="modulepreload" href="ui.js">
+  <link rel="modulepreload" href="icons.js">
+  <link rel="modulepreload" href="config.js">
+  <link rel="modulepreload" href="duitnow.js">
   <link rel="stylesheet" href="style.css">
+  <!-- Inter is only for phones without Apple's SF Pro; it never blocks the first paint. -->
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,200..700&display=swap" media="print" onload="this.media='all'">
 </head>
 <body>
   <main id="app"></main>
   <div id="sheets"></div>
   <div id="toast" role="status" aria-live="polite"></div>
-  <script src="vendor/supabase.js"></script>
-  <script src="vendor/qrcode.js"></script>
+  <script src="vendor/supabase.js" defer></script>
+  <script src="vendor/qrcode.js" defer></script>
   <script type="module" src="app.js"></script>
 </body>
 </html>
