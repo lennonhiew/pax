@@ -1,5 +1,5 @@
 import * as api from "./api.js";
-import { compute, money, STAKES, rate } from "./split.js";
+import { compute, money, signed, STAKES, fees as feeList, feeLines, feesFromScan, DEFAULT_FEES } from "./split.js";
 import { icon } from "./icons.js";
 import { esc, sheet, toast, buzz, $, $$, confirmSheet, qrSvg, qrPng, readQr, saveBlob, copy } from "./ui.js";
 import { CONFIG } from "./config.js";
@@ -83,13 +83,15 @@ function home() {
 
 function sampleReceipt() {
   return `<div class="paper-wrap sample" aria-hidden="true"><div class="paper">
-    <p class="r-head">Restoran Pelita · Table 7</p>
-    <div class="r-line"><span>Nasi lemak ayam</span><span>12.90</span></div>
-    <div class="r-line"><span>Teh ais ×3</span><span>7.50</span></div>
-    <div class="r-line"><span>Roti telur</span><span>3.20</span></div>
+    <p class="r-head">Restoran Pelita</p><p class="r-sub">Table 7 · 3 pax</p>
+    <div class="r-line"><span>Nasi lemak ayam</span><span class="num">12.90</span></div>
+    <div class="r-line"><span>Teh ais ×3</span><span class="num">7.50</span></div>
+    <div class="r-line"><span>Roti telur</span><span class="num">3.20</span></div>
     <div class="r-rule"></div>
-    <div class="r-line"><span>Mei</span><span>RM 9.35</span></div>
-    <span class="stamp">Paid</span>
+    <div class="r-line fee"><span>Service charge 10%</span><span class="num">2.36</span></div>
+    <div class="r-line fee"><span>SST 6%</span><span class="num">1.56</span></div>
+    <div class="r-line total"><span>Total</span><span class="num">27.52</span></div>
+    <div class="sample-share"><span class="avatar">M</span><span class="row-main"><span class="row-title">Mei</span><span class="row-sub">Roti telur, teh ais</span></span><span class="num">RM 6.65</span>${PAID_BADGE}</div>
   </div></div>`;
 }
 
@@ -114,7 +116,8 @@ function newBill() {
         title: title.value.trim() || `Dinner · ${today()}`,
         created: Date.now(),
         items: [],
-        charges: { svc: true, sst: true, round: true },
+        charges: { round: true },
+        fees: DEFAULT_FEES(),
         stakes: { kind: "change", amount: 3 },
         game: null,
         payee: { ...store.get("payee", {}), personId: null },
@@ -165,7 +168,6 @@ function chips(people) {
 function receiptTab(c, people) {
   const { doc } = S.bill;
   const host = isHost();
-  const { s, t } = rate(doc.charges);
   const head = `<div class="r-top"><p class="r-head">${esc(doc.title)}</p><p class="r-sub">${new Date(doc.created || Date.now()).toLocaleString("en-MY", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })} · ${people.length} pax</p>
     ${host ? `<button class="text-btn" data-edit>${S.editing ? "Done" : "Edit"}</button>` : ""}</div>`;
 
@@ -193,8 +195,7 @@ function receiptTab(c, people) {
       ${head}${rows}${empty}
       ${doc.items.length ? `<div class="r-rule"></div>
       <div class="r-line"><span>Subtotal</span><span class="num">${money(c.subtotal)}</span></div>
-      ${s ? `<div class="r-line"><span>Service charge 10%</span><span class="num">${money(c.subtotal * s)}</span></div>` : ""}
-      ${t ? `<div class="r-line"><span>SST 6%</span><span class="num">${money(c.subtotal * (1 + s) * t)}</span></div>` : ""}
+      ${c.lines.map((l) => `<div class="r-line fee"><span>${esc(feeLabel(l))}</span><span class="num">${signed(l.amt)}</span></div>`).join("")}
       <div class="r-line total"><span>Total</span><span class="num">${money(c.total)}</span></div>
       ${doc.receiptTotal ? `<div class="r-line ${Math.abs(diff) > 0.1 ? "off" : "muted"}"><span>Receipt says</span><span class="num">${money(doc.receiptTotal)}</span></div>` : ""}
       ${doc.charges?.round ? `<p class="r-note">Each share is rounded to 5 sen</p>` : ""}` : ""}
@@ -216,11 +217,22 @@ function editRows(doc) {
     <div class="row-btns pad-t"><button class="btn" data-scan>${icon("camera")} Scan receipt</button></div>`;
 }
 
+const feeLabel = (f) => f.type === "pct" ? `${f.name} ${Math.abs(f.rate)}%` : f.name;
+const feeHow = (f) => f.type === "pct"
+  ? `${Math.abs(f.rate)}% ${f.rate < 0 ? "off" : "of"} ${f.compound ? "food and the charges above" : "the food"}`
+  : `Fixed ${f.amount < 0 ? "−" : ""}RM ${money(Math.abs(f.amount))}, shared by what each person ate`;
+
 function chargesEditor(doc) {
   const ch = doc.charges || {};
-  return `<h3 class="group-label">Charges</h3><div class="group">
-    ${toggleRow("svc", "Service charge", "10% on food", ch.svc)}
-    ${toggleRow("sst", "SST", "6% on food and service", ch.sst)}
+  const list = feeList(doc);
+  const lines = new Map(S.calc.lines.map((l) => [l.id, l]));
+  return `<h3 class="group-label">Charges on the receipt</h3><div class="group">
+    ${list.map((f) => `<button class="row" data-fee="${esc(f.id)}"><span class="row-main"><span class="row-title">${esc(feeLabel(f))}</span><span class="row-sub">${f.on === false ? "Off" : esc(feeHow(f))}</span></span>
+      <span class="num${f.on === false ? " muted" : ""}">${lines.has(f.id) ? signed(lines.get(f.id).amt) : ""}</span>${icon("next", 18)}</button>`).join("")}
+    <button class="row add-row" data-add-fee>${icon("plus", 18)}<span class="row-title">Add a charge or discount</span></button>
+  </div>
+  <p class="group-foot">Scanning a receipt fills these in. Every charge is shared by what each person ate</p>
+  <div class="group">
     ${toggleRow("round", "Round to 5 sen", "Each share, like the till does", ch.round)}
     <label class="row"><span class="row-main"><span class="row-title">Receipt total</span><span class="row-sub">To check nothing is missing</span></span>
       <input class="row-input num" data-receipt-total inputmode="decimal" placeholder="0.00" value="${doc.receiptTotal ? money(doc.receiptTotal) : ""}"></label>
@@ -246,7 +258,7 @@ function splitTab(c, payee) {
   const st = STAKES[doc.stakes?.kind];
   return `
     ${loser ? `<div class="result-card">
-      <span class="stamp small">Lost</span>
+      <span class="badge lost">Lost</span>
       <p class="result-name">${esc(loser.name)}</p>
       <p class="result-what">${doc.stakes.kind === "bounty" ? `Pays RM ${money(doc.stakes.amount)} extra` : esc(st.note)}</p>
       <p class="result-meta">${esc(doc.game.detail || "")}</p>
@@ -265,7 +277,8 @@ function splitTab(c, payee) {
       <button class="btn wide" data-summary>${icon("message")} Copy summary for WhatsApp</button>
     </div>`;
 }
-const statusTag = (s) => s === "paid" ? '<span class="stamp tiny">Paid</span>' : s === "sent" ? '<span class="state sent">Sent</span>' : '<span class="state">Pending</span>';
+const PAID_BADGE = `<span class="badge paid">${icon("check", 12)}Paid</span>`;
+const statusTag = (s) => s === "paid" ? PAID_BADGE : s === "sent" ? '<span class="state sent">Sent</span>' : '<span class="state">Pending</span>';
 
 function dock(me, payee) {
   if (!me) return `<div class="dock"><span class="dock-main"><span class="muted">You are looking on</span></span><button class="btn primary" data-whoami>Join this bill</button></div>`;
@@ -275,7 +288,7 @@ function dock(me, payee) {
     return `<div class="dock"><span class="dock-main"><span class="dock-label">Collected</span><span class="num big">${n} of ${others.length}</span></span>
       <button class="btn primary" data-play>${icon("dice")} Play for it</button></div>`;
   }
-  const label = me.status === "paid" ? '<span class="stamp tiny">Paid</span>' : me.status === "sent" ? '<span class="state sent">Sent, waiting for ' + esc(payee?.name || "") + "</span>" : "Your share";
+  const label = me.status === "paid" ? PAID_BADGE : me.status === "sent" ? '<span class="state sent">Sent, waiting for ' + esc(payee?.name || "") + "</span>" : "Your share";
   return `<div class="dock"><span class="dock-main"><span class="dock-label">${label}</span><span class="num big">${rm(me.pay)}</span></span>
     ${me.status === "paid" ? "" : `<button class="btn primary" data-pay ${me.pay <= 0 ? "disabled" : ""}>${icon("wallet")} Pay${payee ? " " + esc(payee.name) : ""}</button>`}</div>`;
 }
@@ -296,6 +309,8 @@ app.addEventListener("click", async (e) => {
   if (d.del) return saveItems(S.bill.doc.items.filter((i) => i.id !== d.del));
   if ("addItem" in d) return addItemFromInputs();
   if ("payee" in d) return payeeSheet();
+  if (d.fee) return feeSheet(d.fee);
+  if ("addFee" in d) return feeSheet(null);
   if ("pay" in d) return paySheet();
   if ("play" in d) return playSheet();
   if ("clearGame" in d) { await api.setResult(S.id, S.bill.doc.stakes, null); S.bill.doc.game = null; return render(); }
@@ -456,26 +471,93 @@ async function reading(file) {
 function reviewScan(res) {
   if (!res.items.length) { toast("No prices found. Try a flatter, brighter photo or type them in"); S.editing = true; return render(); }
   const sum = res.items.reduce((a, i) => a + i.price, 0);
+  const base = res.subtotal || sum;
+  const fees = feesFromScan(res.fees, base);
+  const feeAmt = feeLines({ fees }, base);
+  const total = base + feeAmt.reduce((a, l) => a + l.amt, 0);
   const s = sheet(`<div class="sheet-body">
-    <h2 class="sheet-title">Found ${res.items.length} dishes</h2>
-    <p class="sheet-note">Untick anything that is not a dish. You can fix names and prices after</p>
-    <div class="group in-sheet scroll">${res.items.map((it, k) => `
+    <h2 class="sheet-title">Found ${res.items.length} ${res.items.length === 1 ? "dish" : "dishes"}${fees.length ? ` and ${fees.length} ${fees.length === 1 ? "charge" : "charges"}` : ""}</h2>
+    <p class="sheet-note">Untick anything that is wrong. You can fix names and prices after</p>
+    <div class="group in-sheet">${res.items.map((it, k) => `
       <label class="row"><input type="checkbox" class="check" data-k="${k}" checked><span class="row-main"><span class="row-title">${esc(it.name)}</span></span><span class="num">${money(it.price)}</span></label>`).join("")}</div>
     ${res.subtotal && Math.abs(res.subtotal - sum) > 0.005
       ? `<p class="sheet-note warn left">Dishes add up to RM ${money(sum)} but the receipt subtotal is RM ${money(res.subtotal)}. Check the prices after adding</p>`
-      : `<p class="sheet-note left">Dishes add up to RM ${money(sum)}${res.subtotal ? ", same as the receipt" : ""}${res.svc || res.sst ? `. Found ${[res.svc && "service charge", res.sst && "SST"].filter(Boolean).join(" and ")}` : ""}</p>`}
+      : `<p class="sheet-note left">Dishes add up to RM ${money(sum)}${res.subtotal ? ", same as the receipt" : ""}</p>`}
+    ${fees.length ? `<h3 class="group-label">Charges</h3><div class="group in-sheet">${fees.map((f, k) => `
+      <label class="row"><input type="checkbox" class="check" data-f="${k}" checked><span class="row-main"><span class="row-title">${esc(feeLabel(f))}</span><span class="row-sub">${esc(feeHow(f))}</span></span><span class="num">${signed(feeAmt[k].amt)}</span></label>`).join("")}</div>
+      ${res.total ? `<p class="sheet-note left ${Math.abs(total - res.total) > 0.02 ? "warn" : ""}">${Math.abs(total - res.total) > 0.02 ? `Works out to RM ${money(total)}, receipt says RM ${money(res.total)}. Check the charges after adding` : `Works out to RM ${money(total)}, same as the receipt`}</p>` : ""}`
+      : `<p class="sheet-note left">No service charge or tax found on the receipt. Your current charges stay as they are</p>`}
     <button class="btn primary wide" data-go>Add to bill</button></div>`, { tall: true });
   $("[data-go]", s).onclick = async () => {
     const keep = $$("[data-k]", s).filter((c) => c.checked).map((c) => res.items[c.dataset.k]);
     const doc = S.bill.doc;
     doc.items = [...doc.items, ...keep.map((i) => ({ id: api.rid(6), name: i.name, price: i.price }))];
     if (res.total) doc.receiptTotal = res.total;
-    if (res.svc || res.sst) doc.charges = { ...doc.charges, svc: res.svc, sst: res.sst };
+    // The receipt is the truth for charges: replace the defaults with what it printed.
+    if (fees.length) doc.fees = fees.filter((f, k) => $(`[data-f="${k}"]`, s).checked);
     s.close();
     S.editing = true;
     render();
     await save(doc, true);
   };
+}
+
+// ---------- Charges ----------
+const PRESETS = [
+  { name: "Service charge", type: "pct", rate: 10, compound: false },
+  { name: "SST", type: "pct", rate: 6, compound: true },
+  { name: "SST", type: "pct", rate: 8, compound: true },
+  { name: "Discount", type: "pct", rate: -10, compound: false },
+  { name: "Takeaway fee", type: "amt", amount: 1 },
+];
+
+function feeSheet(id) {
+  const doc = S.bill.doc;
+  const list = feeList(doc).map((f) => ({ ...f }));
+  const old = list.find((f) => f.id === id);
+  const f = old || { id: api.rid(6), name: "", type: "pct", rate: 10, compound: false, on: true };
+  const body = () => `<div class="sheet-body">
+    <h2 class="sheet-title">${old ? esc(f.name || "Charge") : "Add a charge"}</h2>
+    ${old ? "" : `<div class="chips wrap">${PRESETS.map((p, k) => `<button class="chip" data-preset="${k}">${esc(feeLabel(p))}</button>`).join("")}</div>`}
+    <label class="field"><span>Name</span><input name="name" maxlength="32" value="${esc(f.name)}" placeholder="Service charge"></label>
+    <div class="seg small">${[["pct", "Percent"], ["amt", "Fixed amount"]].map(([k, l]) => `<button class="${f.type === k ? "on" : ""}" data-type="${k}">${l}</button>`).join("")}</div>
+    <label class="field"><span>${f.type === "pct" ? "Rate, use minus for a discount" : "Amount in RM, use minus for a discount"}</span>
+      <span class="affix"><input name="val" inputmode="decimal" value="${f.type === "pct" ? (f.rate ?? "") : money(f.amount ?? 0)}"><i>${f.type === "pct" ? "%" : "RM"}</i></span></label>
+    <div class="group in-sheet">
+      ${f.type === "pct" ? `<label class="row"><span class="row-main"><span class="row-title">Charge on the lines above too</span><span class="row-sub">On for SST, which is charged on food and service charge</span></span><input type="checkbox" class="switch" name="compound" ${f.compound ? "checked" : ""}></label>` : ""}
+      <label class="row"><span class="row-main"><span class="row-title">Include</span></span><input type="checkbox" class="switch" name="on" ${f.on !== false ? "checked" : ""}></label>
+    </div>
+    <div class="stack">
+      <button class="btn primary wide" data-go>${old ? "Save" : "Add"}</button>
+      ${old ? `<button class="btn plain wide danger-text" data-del-fee>Remove</button>` : ""}
+    </div></div>`;
+  const s = sheet(body());
+  const read = () => {
+    f.name = $("[name=name]", s).value.trim();
+    const v = parseMoney($("[name=val]", s).value);
+    if (f.type === "pct") f.rate = v ?? 0; else f.amount = v ?? 0;
+    const c = $("[name=compound]", s); if (c) f.compound = c.checked;
+    f.on = $("[name=on]", s).checked;
+  };
+  const repaint = () => { s.innerHTML = '<div class="grab"></div>' + body(); wire(); };
+  const commit = async (next) => { doc.fees = next; s.close(); render(true); await save(doc, true); };
+  const wire = () => {
+    $$("[data-preset]", s).forEach((b) => (b.onclick = () => { Object.assign(f, PRESETS[b.dataset.preset]); repaint(); }));
+    $$("[data-type]", s).forEach((b) => (b.onclick = () => {
+      read();
+      if (b.dataset.type !== f.type) { f.type = b.dataset.type; if (f.type === "pct") f.rate ??= 10; else f.amount ??= 0; }
+      repaint();
+    }));
+    $("[data-go]", s).onclick = () => {
+      read();
+      if (!f.name) return $("[name=name]", s).focus();
+      const clean = { id: f.id, name: f.name, type: f.type, on: f.on, ...(f.type === "pct" ? { rate: f.rate, compound: !!f.compound } : { amount: f.amount }) };
+      commit(old ? list.map((x) => (x.id === f.id ? clean : x)) : [...list, clean]);
+    };
+    const d = $("[data-del-fee]", s);
+    if (d) d.onclick = () => commit(list.filter((x) => x.id !== f.id));
+  };
+  wire();
 }
 
 // ---------- Payment ----------
@@ -589,7 +671,7 @@ function personSheet(id) {
       ${p.items.map((it) => `<div class="r-line"><span>${esc(it.name)}${it.of > 1 ? ` <span class="muted">÷${it.of}</span>` : ""}</span><span class="num">${money(it.share)}</span></div>`).join("") || '<p class="muted">No dishes claimed</p>'}
       <div class="r-rule"></div>
       <div class="r-line"><span>Dishes</span><span class="num">${money(p.sub)}</span></div>
-      ${p.fees ? `<div class="r-line"><span>Service and SST</span><span class="num">${money(p.fees)}</span></div>` : ""}
+      ${S.calc.subtotal > 0 && p.sub > 0 ? S.calc.lines.map((l) => `<div class="r-line fee"><span>${esc(feeLabel(l))}</span><span class="num">${signed((l.amt * p.sub) / S.calc.subtotal)}</span></div>`).join("") : ""}
       ${Math.abs(adj) >= 0.005 ? `<div class="r-line off"><span>${adj > 0 ? "Lost the game" : "Game discount"}</span><span class="num">${adj > 0 ? "+" : "−"}${money(Math.abs(adj))}</span></div>` : ""}
       <div class="r-line total"><span>${payee ? "Their share" : "To pay"}</span><span class="num">${rm(p.pay)}</span></div>
     </div></div>
@@ -676,7 +758,7 @@ function playSheet() {
 function blindResults(rows, loserId) {
   sheet(`<div class="sheet-body">
     <h2 class="sheet-title">Closest to 5.00 s</h2>
-    <div class="group in-sheet">${rows.map((r, k) => `<div class="row${r.id === loserId ? " lost" : ""}"><span class="rank num">${k + 1}</span><span class="row-main"><span class="row-title">${esc(r.name)}</span><span class="row-sub num">${r.note}</span></span><span class="num">${r.value}</span>${r.id === loserId ? '<span class="stamp tiny">Pays</span>' : ""}</div>`).join("")}</div>
+    <div class="group in-sheet">${rows.map((r, k) => `<div class="row${r.id === loserId ? " lost" : ""}"><span class="rank num">${k + 1}</span><span class="row-main"><span class="row-title">${esc(r.name)}</span><span class="row-sub num">${r.note}</span></span><span class="num">${r.value}</span>${r.id === loserId ? '<span class="badge lost">Pays</span>' : ""}</div>`).join("")}</div>
     <button class="btn primary wide" data-close>Done</button></div>`);
 }
 

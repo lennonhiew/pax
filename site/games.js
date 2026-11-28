@@ -211,7 +211,7 @@ export function roulette(players, weighted) {
     const cv = $("canvas", el), g = cv.getContext("2d"), pad = $("[data-pad]", el);
     const css = getComputedStyle(document.documentElement);
     const ink = css.getPropertyValue("--ink").trim(), paper = css.getPropertyValue("--card").trim(),
-      raised = css.getPropertyValue("--raised").trim(), red = css.getPropertyValue("--accent").trim();
+      raised = css.getPropertyValue("--bg").trim(), red = css.getPropertyValue("--red").trim(), font = css.getPropertyValue("--font").trim();
     let rot = 0, win = null;
     const draw = () => {
       const R = 300, c = 320;
@@ -226,7 +226,7 @@ export function roulette(players, weighted) {
         const mid = (s.a0 + s.a1) / 2 + rot - Math.PI / 2;
         g.save(); g.translate(c, c); g.rotate(mid);
         g.fillStyle = win === s ? "#fff" : ink;
-        g.font = "500 28px ui-monospace, SF Mono, Menlo, monospace";
+        g.font = `600 28px ${font}`;
         g.textAlign = "right"; g.textBaseline = "middle";
         const name = s.p.name.length > 10 ? s.p.name.slice(0, 9) + "…" : s.p.name;
         g.fillText(name, R - 24, 0);
