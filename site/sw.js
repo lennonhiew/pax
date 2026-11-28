@@ -1,5 +1,5 @@
 // Network first so a new version shows up at once; the cache keeps the app opening with no signal.
-const CACHE = "pax-v2";
+const CACHE = "pax-v3";
 const SHELL = ["./", "index.html", "style.css", "app.js", "api.js", "config.js", "split.js", "ui.js", "icons.js", "games.js", "ocr.js",
   "vendor/supabase.js", "vendor/qrcode.js", "icon.svg", "manifest.webmanifest"];
 

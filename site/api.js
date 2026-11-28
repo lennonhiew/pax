@@ -25,8 +25,8 @@ export async function removePerson(id, token, person) { ok(await sb.rpc("pax_rem
 export async function claim(id, items, people, on) {
   ok(await sb.rpc("pax_claim", { p_id: id, p_items: items, p_people: people, p_on: on })); ping();
 }
-export async function setStatus(id, person, status, token) {
-  ok(await sb.rpc("pax_status", { p_id: id, p_person: person, p_status: status, p_token: token || null })); ping();
+export async function setStatus(id, person, status, token, amount) {
+  ok(await sb.rpc("pax_status", { p_id: id, p_person: person, p_status: status, p_token: token || null, p_amount: amount ?? null })); ping();
 }
 
 export async function setResult(id, stakes, game) {
@@ -39,7 +39,10 @@ export function watch(id, onBill, onLive) {
   const refresh = async () => {
     if (busy) { again = true; return; }
     busy = true;
-    try { const b = await getBill(id); if (!stopped) onBill(b); } catch { onLive?.(false); }
+    let b, fetched = false;
+    try { b = await getBill(id); fetched = true; } catch { onLive?.(false); }
+    // A drawing error must surface, not be mistaken for a network drop.
+    if (fetched && !stopped) { try { onBill(b); } catch (e) { console.error(e); } }
     busy = false;
     if (again) { again = false; refresh(); }
   };

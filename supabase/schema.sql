@@ -18,6 +18,7 @@ create table if not exists public.pax_people (
   created_at timestamptz not null default now(),
   primary key (bill_id, id)
 );
+alter table public.pax_people add column if not exists paid_amount numeric;
 create unique index if not exists pax_people_name_key on public.pax_people (bill_id, lower(name));
 
 create table if not exists public.pax_claims (
@@ -50,7 +51,7 @@ language sql stable security definer set search_path = public as $$
     'id', b.id,
     'doc', b.doc,
     'updated', b.updated_at,
-    'people', coalesce((select jsonb_agg(jsonb_build_object('id', p.id, 'name', p.name, 'status', p.status) order by p.created_at)
+    'people', coalesce((select jsonb_agg(jsonb_build_object('id', p.id, 'name', p.name, 'status', p.status, 'paid', p.paid_amount) order by p.created_at)
                         from pax_people p where p.bill_id = b.id), '[]'),
     'claims', coalesce((select jsonb_agg(jsonb_build_array(c.item_id, c.person_id))
                         from pax_claims c where c.bill_id = b.id), '[]'))
@@ -71,7 +72,9 @@ language plpgsql security definer set search_path = public as $$
 begin
   perform pax_check(p_id, p_token);
   if pg_column_size(p_doc) > 400000 then raise exception 'Bill is too large.'; end if;
-  update pax_bills set doc = p_doc, updated_at = now() where id = p_id;
+  -- The game result is written by whoever ran the game (pax_result); a host save never overwrites it.
+  update pax_bills set doc = p_doc || jsonb_build_object('stakes', coalesce(doc -> 'stakes', p_doc -> 'stakes', 'null'), 'game', coalesce(doc -> 'game', 'null')),
+    updated_at = now() where id = p_id;
   delete from pax_claims c where c.bill_id = p_id and not exists (
     select 1 from jsonb_array_elements(p_doc -> 'items') i where i ->> 'id' = c.item_id);
 end $$;
@@ -119,15 +122,21 @@ begin
 end $$;
 
 -- Guests can say "I've paid" (sent) or undo it; only the host can confirm (paid) or undo a confirm.
-create or replace function public.pax_status(p_id text, p_person text, p_status text, p_token text default null) returns void
+-- The amount at that moment is kept, so a later change to the bill shows who owes more or gets money back.
+drop function if exists public.pax_status(text, text, text, text);
+create or replace function public.pax_status(p_id text, p_person text, p_status text, p_token text default null, p_amount numeric default null) returns void
 language plpgsql security definer set search_path = public as $$
 declare cur text;
 begin
   select status into cur from pax_people where bill_id = p_id and id = p_person;
   if not found then raise exception 'That person is not on this bill.'; end if;
   if p_status not in ('pending', 'sent', 'paid') then raise exception 'Bad status.'; end if;
-  if p_status = 'paid' or cur = 'paid' then perform pax_check(p_id, p_token); end if;
-  update pax_people set status = p_status where bill_id = p_id and id = p_person;
+  -- A confirmed payer may go back to sent (they paid the extra after the bill changed), never to pending.
+  if p_status = 'paid' or (cur = 'paid' and p_status = 'pending') then perform pax_check(p_id, p_token); end if;
+  update pax_people set status = p_status,
+    paid_amount = case when p_status = 'pending' then null else coalesce(p_amount, paid_amount) end
+  where bill_id = p_id and id = p_person;
+  update pax_bills set updated_at = now() where id = p_id;
 end $$;
 
 -- The game runs on whichever phone is passed around, so anyone at the table can record its result.
@@ -144,7 +153,7 @@ declare f text;
 begin
   foreach f in array array[
     'pax_get(text)', 'pax_create(text, text, jsonb)', 'pax_save(text, text, jsonb)', 'pax_join(text, text)',
-    'pax_remove(text, text, text)', 'pax_claim(text, text[], text[], boolean)', 'pax_status(text, text, text, text)', 'pax_result(text, jsonb, jsonb)'] loop
+    'pax_remove(text, text, text)', 'pax_claim(text, text[], text[], boolean)', 'pax_status(text, text, text, text, numeric)', 'pax_result(text, jsonb, jsonb)'] loop
     execute format('revoke all on function public.%s from public', f);
     execute format('grant execute on function public.%s to anon, authenticated', f);
   end loop;

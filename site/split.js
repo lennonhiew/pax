@@ -47,10 +47,12 @@ export function compute(bill) {
   const byId = new Map(people.map((p) => [p.id, p]));
   let subtotal = 0, unclaimed = 0;
   const unclaimedItems = [];
+  const even = doc.mode === "even" && people.length > 0;
   for (const it of items) {
     const price = Number(it.price) || 0;
     subtotal += price;
-    const who = (byItem.get(it.id) || []).filter((id) => byId.has(id));
+    // Split evenly: every dish is shared by the whole table.
+    const who = even ? people.map((p) => p.id) : (byItem.get(it.id) || []).filter((id) => byId.has(id));
     if (!who.length) { unclaimed += price; unclaimedItems.push(it); continue; }
     for (const id of who) {
       const p = byId.get(id);
@@ -66,13 +68,21 @@ export function compute(bill) {
     p.gross = p.sub + p.fees;
   }
   applyStakes(people, doc);
+  applyTreats(people, doc);
   const round = doc.charges?.round;
-  for (const p of people) p.pay = round ? r5(p.due) : r2(p.due);
+  for (const p of people) {
+    p.pay = round ? r5(p.due) : r2(p.due);
+    // Paid earlier at a different amount: the bill changed since, so show the difference.
+    p.diff = p.status !== "pending" && p.paid != null ? r2(p.pay - Number(p.paid)) : 0;
+  }
+  const total = r2(subtotal + feeTotal);
   return {
     people,
     lines,
+    even,
+    shareSum: r2(people.reduce((a, p) => a + p.pay, 0)),
     subtotal: r2(subtotal),
-    total: r2(subtotal + feeTotal),
+    total,
     unassigned: r2(unclaimed * mult),
     unclaimedItems,
     claimedBy: byItem,
@@ -139,6 +149,20 @@ export function applyStakes(people, doc) {
     const amt = Number(doc.stakes.amount) || 0;
     loser.due += amt;
     for (const p of others) p.due -= amt / others.length;
+  }
+}
+
+// "I'll treat you" (belanja): doc.treats = { guestId: hostId } moves the guest's whole share to the host.
+export function applyTreats(people, doc) {
+  const byId = new Map(people.map((p) => [p.id, p]));
+  for (const [guestId, payerId] of Object.entries(doc.treats || {})) {
+    const g = byId.get(guestId), t = byId.get(payerId);
+    if (!g || !t || g === t || doc.treats[payerId]) continue; // no chains: a treated person can't treat
+    t.due += g.due;
+    (t.treating ||= []).push(g.name);
+    g.treatedAmt = g.due;
+    g.due = 0;
+    g.treatedBy = t.name;
   }
 }
 

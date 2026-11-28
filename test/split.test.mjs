@@ -48,6 +48,21 @@ assert.equal(r.total, 77.28);
 assert.equal(r.lines.length, 4);
 assert.ok(Math.abs(r.people.reduce((a, p) => a + p.gross, 0) - 77.284) < 1e-9);
 
+// Split evenly: claims are ignored, everyone pays a third, nothing is unassigned.
+r = compute({ ...modern, doc: { ...modern.doc, mode: "even" } });
+assert.equal(r.unassigned, 0);
+assert.deepEqual(r.people.map((p) => p.pay), [24.3, 24.3, 24.3]); // 72.88 / 3 = 24.29 → 24.30
+
+// Treat: Leon covers Raj, Raj pays nothing.
+r = compute({ ...modern, doc: { ...modern.doc, treats: { c: "a" } } });
+assert.equal(r.people[2].pay, 0);
+assert.equal(r.people[2].treatedBy, "Leon");
+assert.equal(r.people[0].pay, 48.95); // 31.48 + 17.49 = 48.97 → 48.95
+// Paid earlier, bill changed since: show the difference.
+r = compute({ ...modern, people: [{ id: "a", name: "Leon" }, { id: "b", name: "Mei", status: "paid", paid: 20 }, { id: "c", name: "Raj" }] });
+assert.equal(r.people[1].diff, 1.55); // owes 21.55 now
+assert.equal(r.shareSum, 70.55);
+
 // Receipt reading.
 const p = parseReceipt(`RESTORAN NASI KANDAR
 Table 12  Pax 4

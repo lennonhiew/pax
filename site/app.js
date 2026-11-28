@@ -1,7 +1,7 @@
 import * as api from "./api.js";
-import { compute, money, signed, STAKES, fees as feeList, feeLines, feesFromScan, DEFAULT_FEES } from "./split.js";
+import { compute, money, signed, STAKES, fees as feeList, feeLines, feesFromScan, DEFAULT_FEES, applyStakes } from "./split.js";
 import { icon } from "./icons.js";
-import { esc, sheet, toast, buzz, $, $$, confirmSheet, qrSvg, qrPng, readQr, saveBlob, copy } from "./ui.js";
+import { esc, sheet, toast, buzz, $, $$, confirmSheet, qrSvg, qrPng, readQr, saveBlob, copy, autofocus, pickFile, touch } from "./ui.js";
 import { CONFIG } from "./config.js";
 
 // ---------- Local memory: bills this phone has opened, the host token, who "me" is ----------
@@ -33,13 +33,20 @@ function route() {
   S.sel = new Set(meId() ? [meId()] : []);
   app.innerHTML = `<div class="loading">${navBar("")}<p class="muted center pad">Opening bill</p></div>`;
   S.watcher = api.watch(S.id, (b) => {
-    if (!b) { app.innerHTML = `${navBar("")}<div class="empty"><p class="lead">This bill no longer exists</p><a class="btn" href="#/">Back to bills</a></div>`; return; }
+    if (!b) {
+      const all = store.get("bills", {}); delete all[S.id]; store.set("bills", all); // forget it in Recent
+      app.innerHTML = `${navBar("")}<div class="empty"><p class="lead">This bill no longer exists</p><a class="btn" href="#/">Back to bills</a></div>`;
+      return;
+    }
     const first = !S.bill;
     const sig = JSON.stringify(b);
     if (sig === S.sig) return;
     S.sig = sig;
     S.bill = b;
     if (!b.people.some((p) => p.id === meId())) { if (meId()) setLocal(S.id, { me: null }); }
+    // Someone was removed: stop claiming for them.
+    for (const id of S.sel) if (!b.people.some((p) => p.id === id)) S.sel.delete(id);
+    if (!S.sel.size && meId()) S.sel.add(meId());
     setLocal(S.id, { title: b.doc.title, total: compute(b).total });
     render();
     if (first && !meId()) whoAreYou();
@@ -67,7 +74,7 @@ function home() {
     <header class="nav"><span></span><span></span><span></span></header>
     <section class="hero">
       <h1 class="large">Pax</h1>
-      <p class="lead">Split the bill at the table. Scan the receipt, everyone claims their dishes on their own phone and pays you by TNG or Maybank</p>
+      <p class="lead">Split the bill fairly. Scan the receipt, everyone ticks what they had on their own phone, and pays you by TNG or Maybank</p>
       ${sampleReceipt()}
       <button class="btn primary wide" data-new>${icon("plus")} New bill</button>
     </section>
@@ -105,7 +112,7 @@ function newBill() {
       <button class="btn primary wide" data-go>Create bill</button>
     </div>`);
   const name = $("[name=me]", s), title = $("[name=title]", s);
-  setTimeout(() => (name.value ? title : name).focus(), 350);
+  autofocus(name.value ? title : name);
   $("[data-go]", s).onclick = async (e) => {
     const n = name.value.trim();
     if (!n) return name.focus();
@@ -152,7 +159,7 @@ function billView() {
     </div>
     <div class="seg" role="tablist">
       <button role="tab" class="${S.tab === "receipt" ? "on" : ""}" data-tab="receipt">Receipt</button>
-      <button role="tab" class="${S.tab === "split" ? "on" : ""}" data-tab="split">Split${doc.game?.loserId ? " · played" : ""}</button>
+      <button role="tab" class="${S.tab === "split" ? "on" : ""}" data-tab="split">Who pays what</button>
     </div>
     ${S.tab === "receipt" ? receiptTab(c, people) : splitTab(c, payee)}
     <div class="dock-space"></div>
@@ -160,9 +167,22 @@ function billView() {
 }
 
 function chips(people) {
-  return `<div class="chips-wrap"><p class="hint">${S.sel.size > 1 ? `Tap a dish to share it between ${S.sel.size}` : "Claiming for"}</p>
-    <div class="chips" role="group">${people.map((p) => `<button class="chip${S.sel.has(p.id) ? " on" : ""}" data-person="${p.id}">${esc(p.name)}${p.id === meId() ? '<span class="you">you</span>' : ""}</button>`).join("")}
+  const all = people.length > 1 && people.every((p) => S.sel.has(p.id));
+  const hint = all ? "Tap a dish the whole table shared"
+    : S.sel.size > 1 ? `Tap a dish to share it between ${S.sel.size}`
+    : S.sel.size === 1 && !S.sel.has(meId()) ? `Claiming for ${esc(people.find((p) => S.sel.has(p.id))?.name || "")}. Tap a dish they had`
+    : "Tap what you had. Tap more names to share a dish";
+  return `<div class="chips-wrap"><p class="hint">${hint}</p>
+    <div class="chips" role="group">${people.length > 2 ? `<button class="chip${all ? " on" : ""}" data-everyone>Everyone</button>` : ""}
+      ${people.map((p, k) => `<button class="chip${S.sel.has(p.id) && !all ? " on" : ""}" data-person="${p.id}">${avatar(p, k, 22)}${esc(p.name)}${p.id === meId() ? '<span class="you">you</span>' : ""}</button>`).join("")}
       <button class="chip add" data-add-person>${icon("plus", 16)} Add</button></div></div>`;
+}
+
+// Contact-style avatar: initial on a colour that stays the same for that person on every phone.
+const HUES = ["#0a84ff", "#30b0c7", "#34c759", "#ff9500", "#ff2d55", "#af52de", "#5856d6", "#a2845e"];
+function avatar(p, k, size = 32) {
+  const i = k ?? S.bill?.people.findIndex((x) => x.id === p.id) ?? 0;
+  return `<span class="avatar" style="--av:${HUES[Math.max(0, i) % HUES.length]};--s:${size}px" aria-hidden="true">${esc((p.name || "?").trim()[0]?.toUpperCase() || "?")}</span>`;
 }
 
 function receiptTab(c, people) {
@@ -173,24 +193,31 @@ function receiptTab(c, people) {
 
   if (S.editing && host) return `<div class="paper-wrap"><div class="paper">${head}${editRows(doc)}</div></div>${chargesEditor(doc)}`;
 
+  const units = (it) => { const m = it.name.match(/\s*[×x](\d{1,2})$/); return m && +m[1] > 1 ? +m[1] : 0; };
   const rows = doc.items.map((it) => {
+    if (c.even) return `<div class="r-item even"><span class="tick">${icon("check", 16)}</span><span class="r-name">${esc(it.name)}</span><span class="num">${money(it.price)}</span><span class="r-who">Everyone</span><span class="r-each num">${money(it.price / people.length)} each</span></div>`;
     const who = c.claimedBy.get(it.id) || [];
     const names = who.map((id) => S.bill.people.find((p) => p.id === id)?.name).filter(Boolean);
     const mine = S.sel.size && [...S.sel].every((id) => who.includes(id));
+    const everyone = who.length > 2 && who.length === people.length;
     return `<button class="r-item${mine ? " mine" : ""}${who.length ? "" : " open"}" data-item="${it.id}">
       <span class="tick">${mine ? icon("check", 16) : ""}</span>
       <span class="r-name">${esc(it.name)}</span><span class="num">${money(it.price)}</span>
-      <span class="r-who">${names.length ? esc(names.join(", ")) : "Nobody yet"}</span>
+      <span class="r-who">${everyone ? "Everyone" : names.length ? esc(names.join(", ")) : "Nobody yet"}</span>
       <span class="r-each num">${who.length > 1 ? `${money(it.price / who.length)} each` : ""}</span>
-    </button>`;
+    </button>
+    ${host && units(it) && !who.length ? `<button class="split-units" data-units="${it.id}">Split into ${units(it)} so each one can be claimed</button>` : ""}`;
   }).join("");
+  const mode = doc.items.length && people.length > 1 ? (host
+    ? `<div class="seg mode" role="tablist" aria-label="How to split"><button class="${c.even ? "" : "on"}" data-mode="dish">By what each person had</button><button class="${c.even ? "on" : ""}" data-mode="even">Evenly</button></div>`
+    : c.even ? `<p class="hint pad-b">${esc(S.bill.people.find((p) => p.id === doc.payee?.personId)?.name || "The host")} split this bill evenly between ${people.length}</p>` : "") : "";
 
   const empty = !doc.items.length ? `<div class="r-empty">${host
     ? `<p>Add the dishes from the receipt</p><div class="row-btns"><button class="btn primary" data-scan>${icon("camera")} Scan receipt</button><button class="btn" data-manual>Type them in</button></div>`
     : `<p>Waiting for ${esc(S.bill.people.find((p) => p.id === doc.payee?.personId)?.name || "the host")} to add the dishes</p>`}</div>` : "";
 
   const diff = doc.receiptTotal ? c.total - doc.receiptTotal : 0;
-  return `${people.length ? chips(people) : ""}
+  return `${mode}${people.length && !c.even ? chips(people) : ""}
     <div class="paper-wrap"><div class="paper">
       ${head}${rows}${empty}
       ${doc.items.length ? `<div class="r-rule"></div>
@@ -252,47 +279,66 @@ function payeeSummary(doc) {
 function splitTab(c, payee) {
   const { doc } = S.bill;
   const others = c.people.filter((p) => p !== payee);
-  const got = others.filter((p) => p.status === "paid").reduce((a, p) => a + p.pay, 0);
+  const got = others.filter((p) => p.status === "paid").reduce((a, p) => a + Math.min(p.pay, Number(p.paid ?? p.pay)), 0);
   const owed = others.reduce((a, p) => a + p.pay, 0);
   const loser = c.people.find((p) => p.id === doc.game?.loserId);
-  const st = STAKES[doc.stakes?.kind];
+  const roundGap = r2(c.shareSum - c.total);
   return `
-    ${loser ? `<div class="result-card">
-      <span class="badge lost">Lost</span>
-      <p class="result-name">${esc(loser.name)}</p>
-      <p class="result-what">${doc.stakes.kind === "bounty" ? `Pays RM ${money(doc.stakes.amount)} extra` : esc(st.note)}</p>
-      <p class="result-meta">${esc(doc.game.detail || "")}</p>
-      <div class="row-btns"><button class="btn small" data-play>${icon("replay", 18)} Play again</button>${isHost() ? `<button class="btn small plain" data-clear-game>Clear</button>` : ""}</div>
-    </div>` : ""}
-    <div class="group people">${c.people.map((p) => `
+    <div class="group people">${c.people.map((p, k) => `
       <button class="row" data-who="${p.id}">
+        ${avatar(p, k, 36)}
         <span class="row-main"><span class="row-title">${esc(p.name)}${p.id === meId() ? ' <span class="you">you</span>' : ""}</span>
-        <span class="row-sub">${p === payee ? "Paid the restaurant" : `${p.items.length} ${p.items.length === 1 ? "dish" : "dishes"}${p.id === doc.game?.loserId ? " · lost the game" : ""}`}</span></span>
-        <span class="amt"><span class="num">${rm(p.pay)}</span>${p === payee ? '<span class="state">Collects</span>' : statusTag(p.status)}</span>
+        <span class="row-sub">${personLine(p, payee, c)}</span></span>
+        <span class="amt"><span class="num">${rm(p.pay)}</span>${p === payee ? '<span class="state">Collects</span>' : p.treatedBy ? '<span class="state">Treated</span>' : statusTag(p)}</span>
       </button>`).join("")}
     </div>
-    <p class="foot left">${payee ? `${esc(payee.name)} has ${rm(got)} of ${rm(owed)}` : ""}</p>
-    <div class="stack pad-x">
-      ${loser || meId() === doc.payee?.personId ? "" : `<button class="btn wide" data-play>${icon("dice")} Play for it</button>`}
-      <button class="btn wide" data-summary>${icon("message")} Copy summary for WhatsApp</button>
+    ${payee && owed > 0 ? `<div class="collect"><div class="collect-bar"><i style="width:${Math.min(100, (got / owed) * 100)}%"></i></div>
+      <p class="foot left">${esc(payee.name)} has received ${rm(got)} of ${rm(owed)}${Math.abs(roundGap) >= 0.01 && doc.charges?.round ? `. Rounding to 5 sen makes the shares ${roundGap > 0 ? `${rm(roundGap)} more` : `${rm(-roundGap)} less`} than the bill` : ""}</p></div>` : ""}
+    ${meId() === doc.payee?.personId ? "" : `<div class="stack pad-x"><button class="btn wide" data-summary>${icon("message")} Send the split to WhatsApp</button></div>`}
+    <h3 class="group-label">Optional</h3>
+    <div class="group">
+      ${loser ? `<div class="row game-row">${icon("dice", 20)}<span class="row-main"><span class="row-title">${esc(loser.name)} lost the game</span><span class="row-sub">${doc.stakes.kind === "bounty" ? `Pays RM ${money(doc.stakes.amount)} extra, the rest pay less` : esc(STAKES[doc.stakes.kind].note)}</span></span>
+        <button class="text-btn" data-clear-game>Undo</button></div>`
+      : `<button class="row game-row" data-play>${icon("dice", 20)}<span class="row-main"><span class="row-title">Play for the loose change</span><span class="row-sub">A quick game decides who covers the sen</span></span>${icon("next", 18)}</button>`}
     </div>`;
 }
+
+function personLine(p, payee, c) {
+  if (p === payee) return p.treating ? `Paid the restaurant, treating ${esc(p.treating.join(", "))}` : "Paid the restaurant";
+  if (p.treatedBy) return `${esc(p.treatedBy)} is treating`;
+  const bits = [c.even ? "Even share" : !p.items.length ? "No dishes yet" : `${p.items.length} ${p.items.length === 1 ? "dish" : "dishes"}`];
+  if (p.treating) bits.push(`treating ${esc(p.treating.join(", "))}`);
+  if (p.id === S.bill.doc.game?.loserId) bits.push("lost the game");
+  if (p.diff > 0.004) bits.push(`<b class="warn-text">owes ${rm(p.diff)} more</b>`);
+  if (p.diff < -0.004) bits.push(`<b class="warn-text">gets ${rm(-p.diff)} back</b>`);
+  return bits.join(" · ");
+}
+const r2 = (x) => Math.round(x * 100) / 100;
 const PAID_BADGE = `<span class="badge paid">${icon("check", 12)}Paid</span>`;
-const statusTag = (s) => s === "paid" ? PAID_BADGE : s === "sent" ? '<span class="state sent">Sent</span>' : '<span class="state">Pending</span>';
+const statusTag = (p) => p.pay <= 0 && p.status === "pending" ? '<span class="state">Nothing to pay</span>'
+  : p.status !== "pending" && p.diff > 0.004 ? `<span class="state warn-text">${rm(p.diff)} short</span>`
+  : p.status === "paid" ? PAID_BADGE : p.status === "sent" ? '<span class="state sent">Sent</span>' : '<span class="state">Not paid</span>';
 
 function dock(me, payee) {
   if (!me) return `<div class="dock"><span class="dock-main"><span class="muted">You are looking on</span></span><button class="btn primary" data-whoami>Join this bill</button></div>`;
   if (me === payee) {
-    const others = S.calc.people.filter((p) => p !== payee);
-    const n = others.filter((p) => p.status === "paid").length;
-    return `<div class="dock"><span class="dock-main"><span class="dock-label">Collected</span><span class="num big">${n} of ${others.length}</span></span>
-      <button class="btn primary" data-play>${icon("dice")} Play for it</button></div>`;
+    const others = S.calc.people.filter((p) => p !== payee && !p.treatedBy && p.pay > 0);
+    const n = others.filter((p) => p.status === "paid" && p.diff <= 0.004).length;
+    const done = others.length && n === others.length;
+    return `<div class="dock"><span class="dock-main"><span class="dock-label">${done ? "Everyone has paid" : "Paid you"}</span><span class="num big">${n} of ${others.length}</span></span>
+      ${S.tab === "receipt" && S.calc.unassigned > 0
+        ? `<button class="btn primary" data-share>${icon("share")} Invite</button>`
+        : `<button class="btn primary" data-summary>${icon("message")} Send split</button>`}</div>`;
   }
-  const label = me.status === "paid" ? PAID_BADGE : me.status === "sent" ? '<span class="state sent">Sent, waiting for ' + esc(payee?.name || "") + "</span>" : "Your share";
-  return `<div class="dock"><span class="dock-main"><span class="dock-label">${label}</span><span class="num big">${rm(me.pay)}</span></span>
-    ${me.status === "paid" ? "" : `<button class="btn primary" data-pay ${me.pay <= 0 ? "disabled" : ""}>${icon("wallet")} Pay${payee ? " " + esc(payee.name) : ""}</button>`}</div>`;
+  if (me.treatedBy) return `<div class="dock"><span class="dock-main"><span class="dock-label">${esc(me.treatedBy)} is treating you</span><span class="num big">${rm(0)}</span></span></div>`;
+  const extra = me.status !== "pending" && me.diff > 0.004;
+  const back = me.status !== "pending" && me.diff < -0.004;
+  const label = extra ? `<span class="warn-text">You owe ${rm(me.diff)} more</span>` : back ? `${esc(payee?.name || "")} owes you ${rm(-me.diff)} back`
+    : me.status === "paid" ? PAID_BADGE : me.status === "sent" ? `<span class="state sent">Sent, waiting for ${esc(payee?.name || "")}</span>` : "Your share";
+  const showPay = me.status === "pending" || extra;
+  return `<div class="dock"><span class="dock-main"><span class="dock-label">${label}</span><span class="num big">${rm(extra ? me.diff : me.pay)}</span></span>
+    ${showPay ? `<button class="btn primary" data-pay ${me.pay <= 0 ? "disabled" : ""}>${icon("wallet")} Pay${payee ? " " + esc(payee.name) : ""}</button>` : ""}</div>`;
 }
-
 // ---------- Actions ----------
 app.addEventListener("click", async (e) => {
   const t = e.target.closest("button, a, label");
@@ -300,6 +346,18 @@ app.addEventListener("click", async (e) => {
   const d = t.dataset;
   if (d.tab) { S.tab = d.tab; S.editing = false; buzz(4); return render(); }
   if (d.person) { S.sel.has(d.person) ? S.sel.delete(d.person) : S.sel.add(d.person); buzz(4); return render(); }
+  if ("everyone" in d) {
+    const ppl = S.bill.people.map((p) => p.id);
+    S.sel = ppl.every((id) => S.sel.has(id)) ? new Set(meId() ? [meId()] : []) : new Set(ppl);
+    buzz(4); return render();
+  }
+  if (d.mode) {
+    const doc = S.bill.doc;
+    if ((d.mode === "even") === (doc.mode === "even")) return;
+    doc.mode = d.mode === "even" ? "even" : "dish";
+    buzz(6); render(); return save(doc, true);
+  }
+  if (d.units) return splitUnits(d.units);
   if (d.item) return claimItem(d.item);
   if ("addPerson" in d) return addPerson();
   if ("edit" in d) { S.editing = !S.editing; return render(); }
@@ -315,7 +373,7 @@ app.addEventListener("click", async (e) => {
   if ("play" in d) return playSheet();
   if ("clearGame" in d) { await api.setResult(S.id, S.bill.doc.stakes, null); S.bill.doc.game = null; return render(); }
   if (d.who) return personSheet(d.who);
-  if ("summary" in d) return copy(summary(), "Summary copied. Paste it in WhatsApp");
+  if ("summary" in d) return shareSummary();
   if ("whoami" in d) return whoAreYou();
 });
 
@@ -360,6 +418,18 @@ async function saveItems(items, quiet) {
   await save(S.bill.doc, true);
 }
 
+// "Teh ais ×3" → three "Teh ais" lines, so three people can each claim one. Sen left over go on the first.
+function splitUnits(itemId) {
+  const items = S.bill.doc.items, k = items.findIndex((i) => i.id === itemId);
+  const it = items[k], n = +it.name.match(/[×x](\d{1,2})$/)[1];
+  const name = it.name.replace(/\s*[×x]\d{1,2}$/, "");
+  const each = Math.floor((it.price * 100) / n) / 100;
+  const first = r2(it.price - each * (n - 1));
+  const parts = Array.from({ length: n }, (_, j) => ({ id: api.rid(6), name, price: j ? each : first }));
+  buzz(8);
+  return saveItems([...items.slice(0, k), ...parts, ...items.slice(k + 1)]);
+}
+
 async function claimItem(itemId) {
   if (!S.sel.size) { toast(meId() ? "Pick who is claiming first" : "Join the bill first"); $(".chips")?.classList.add("nudge"); setTimeout(() => $(".chips")?.classList.remove("nudge"), 500); return; }
   const who = S.calc.claimedBy.get(itemId) || [];
@@ -380,7 +450,7 @@ function addPerson() {
     <p class="sheet-note">For a friend without a phone. Anyone with the link can also join on their own</p>
     <button class="btn primary wide" data-go>Add</button></div>`);
   const inp = $("[name=n]", s);
-  setTimeout(() => inp.focus(), 350);
+  autofocus(inp);
   const go = async () => {
     if (!inp.value.trim()) return inp.focus();
     try { const p = await api.join(S.id, inp.value); S.bill.people.some((x) => x.id === p.id) || S.bill.people.push(p); S.sel = new Set([p.id]); s.close(); render(); }
@@ -428,16 +498,6 @@ function shareSheet() {
 }
 
 // ---------- Receipt photo ----------
-function pickFile(capture) {
-  return new Promise((ok) => {
-    const i = document.createElement("input");
-    i.type = "file"; i.accept = "image/*";
-    if (capture) i.capture = "environment";
-    i.onchange = () => ok(i.files[0] || null);
-    i.click();
-  });
-}
-
 async function scan() {
   const s = sheet(`<div class="sheet-body">
     <h2 class="sheet-title">Scan receipt</h2>
@@ -612,79 +672,106 @@ function paySheet() {
   const doc = S.bill.doc, pay = doc.payee || {};
   const me = S.calc.people.find((x) => x.id === meId());
   const payee = S.calc.people.find((x) => x.id === pay.personId);
+  const extra = me.status !== "pending" && me.diff > 0.004;
+  const amount = extra ? me.diff : me.pay;
   const ways = [["tng", "TNG eWallet"], ["mae", "Maybank"]].filter(([k]) => pay[k]);
   let way = store.get("way", "tng");
   if (!ways.some(([k]) => k === way)) way = ways[0]?.[0];
   const pname = esc(payee?.name || "the payer");
+  // Safari only opens the share sheet straight from a tap, so the QR image is made before the tap.
+  const files = {};
+  const prepare = async (k) => {
+    if (!k || files[k]) return;
+    const name = `pay-${(payee?.name || "qr").toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${k}.png`;
+    const blob = pay[k].qr ? await qrPng(pay[k].qr, `${payee?.name || ""} · ${k === "tng" ? "TNG eWallet" : "Maybank"}`) : await (await fetch(pay[k].img)).blob();
+    files[k] = new File([blob], name, { type: blob.type || "image/png" });
+  };
   const body = () => `<div class="sheet-body center">
-    <p class="pay-to">Pay ${pname}</p>
-    <p class="pay-amt num">${rm(me.pay)}</p>
+    <p class="pay-to">${extra ? `The bill changed after you paid ${rm(me.paid)}. Pay ${pname} the difference` : `Pay ${pname}`}</p>
+    <p class="pay-amt num">${rm(amount)}</p>
+    ${S.calc.unassigned > 0 ? `<p class="sheet-note warn">${rm(S.calc.unassigned)} of dishes nobody has claimed yet. If some were yours, claim them first so you pay the right amount</p>` : ""}
     ${ways.length > 1 ? `<div class="seg small">${ways.map(([k, l]) => `<button class="${k === way ? "on" : ""}" data-way="${k}">${l}</button>`).join("")}</div>` : ""}
     ${way ? `<div class="qr-card">${pay[way].qr ? qrSvg(pay[way].qr, 232) : `<img class="qr" src="${pay[way].img}" alt="${pname}'s QR">`}</div>
-      <p class="sheet-note">Save the QR, then in ${way === "tng" ? "TNG eWallet" : "MAE or Maybank2u"} tap Scan and pick it from your photos. Enter ${rm(me.pay)}</p>
+      <p class="sheet-note">Save the QR, then in ${way === "tng" ? "TNG eWallet" : "MAE or Maybank2u"} tap Scan and pick it from your photos. Enter ${rm(amount)}</p>
       <div class="row-btns"><button class="btn" data-save-qr>${icon("download")} Save QR</button><button class="btn" data-copy-amt>${icon("copy")} Copy amount</button></div>`
       : `<p class="sheet-note">${pname} has not added a QR. Pay them the way you usually do</p>`}
     ${pay.duitnow || pay.acct ? `<div class="group in-sheet left">
       ${pay.duitnow ? `<button class="row" data-copy-v="${esc(pay.duitnow)}"><span class="row-main"><span class="row-title num">${esc(pay.duitnow)}</span><span class="row-sub">DuitNow transfer, works from any bank or e-wallet</span></span>${icon("copy", 18)}</button>` : ""}
       ${pay.acct ? `<button class="row" data-copy-v="${esc(pay.acct)}"><span class="row-main"><span class="row-title num">${esc(pay.acct)}</span><span class="row-sub">Maybank account</span></span>${icon("copy", 18)}</button>` : ""}
     </div>` : ""}
-    <button class="btn primary wide" data-paid ${me.status !== "pending" ? "disabled" : ""}>${me.status === "pending" ? "I have paid" : me.status === "sent" ? `Sent. ${pname} will confirm` : "Paid"}</button>
-    ${me.status === "sent" ? `<button class="btn plain wide" data-undo>Not yet, undo</button>` : ""}
+    <button class="btn primary wide" data-paid ${me.status === "sent" && !extra ? "disabled" : ""}>${me.status === "sent" && !extra ? `Sent. ${pname} will confirm` : `I have paid ${rm(amount)}`}</button>
+    ${me.status === "sent" && !extra ? `<button class="btn plain wide" data-undo>Not yet, undo</button>` : ""}
   </div>`;
   const s = sheet(body(), { tall: true });
+  prepare(way);
   const wire = () => {
-    $$("[data-way]", s).forEach((b) => (b.onclick = () => { way = b.dataset.way; store.set("way", way); s.innerHTML = '<div class="grab"></div>' + body(); wire(); }));
+    $$("[data-way]", s).forEach((b) => (b.onclick = () => { way = b.dataset.way; store.set("way", way); prepare(way); s.innerHTML = '<div class="grab"></div>' + body(); wire(); }));
     const sq = $("[data-save-qr]", s);
-    if (sq) sq.onclick = async () => {
-      const name = `pay-${(payee?.name || "qr").toLowerCase()}-${way}.png`;
-      const blob = pay[way].qr ? await qrPng(pay[way].qr, `${payee?.name || ""} · ${way === "tng" ? "TNG eWallet" : "Maybank"}`) : await (await fetch(pay[way].img)).blob();
-      const file = new File([blob], name, { type: blob.type });
+    if (sq) sq.onclick = () => {
+      const file = files[way];
+      if (!file) return toast("One moment, getting the QR ready");
       if (navigator.canShare?.({ files: [file] })) navigator.share({ files: [file] }).catch(() => {});
-      else saveBlob(blob, name);
+      else saveBlob(file, file.name);
     };
     const ca = $("[data-copy-amt]", s);
-    if (ca) ca.onclick = () => copy(money(me.pay), `${money(me.pay)} copied`);
+    if (ca) ca.onclick = () => copy(money(amount), `${money(amount)} copied`);
     $$("[data-copy-v]", s).forEach((b) => (b.onclick = () => copy(b.dataset.copyV)));
     const pd = $("[data-paid]", s);
-    if (pd) pd.onclick = async () => { await setStatus(me.id, "sent"); buzz(20); s.close(); };
+    if (pd) pd.onclick = async () => { s.close(); await setStatus(me.id, "sent"); buzz(20); toast(`Marked as paid. ${payee?.name || "They"} will confirm`); };
     const un = $("[data-undo]", s);
-    if (un) un.onclick = async () => { await setStatus(me.id, "pending"); s.close(); };
+    if (un) un.onclick = async () => { s.close(); await setStatus(me.id, "pending"); };
   };
   wire();
 }
-
+// Keeps the amount at the moment of paying, so a later change to the bill shows the difference.
 async function setStatus(personId, status) {
   const p = S.bill.people.find((x) => x.id === personId);
-  const was = p.status;
-  p.status = status; render();
-  try { await api.setStatus(S.id, personId, status, local(S.id).token); }
-  catch (err) { p.status = was; render(); toast(err.message); }
+  const amount = S.calc.people.find((x) => x.id === personId)?.pay ?? null;
+  const was = { status: p.status, paid: p.paid };
+  p.status = status; p.paid = status === "pending" ? null : amount; render();
+  try { await api.setStatus(S.id, personId, status, local(S.id).token, amount); }
+  catch (err) { Object.assign(p, was); render(); toast(err.message); }
 }
 
 function personSheet(id) {
   const p = S.calc.people.find((x) => x.id === id);
   const doc = S.bill.doc, host = isHost(), payee = p.id === doc.payee?.personId;
-  const adj = p.due - p.gross;
+  const treatedOut = S.calc.people.filter((x) => (doc.treats || {})[x.id] === p.id);
+  const others = S.calc.people.filter((x) => x.id !== p.id && !(doc.treats || {})[x.id]);
+  const remind = `Hi ${p.name}, your share for ${doc.title} is ${rm(p.status !== "pending" && p.diff > 0.004 ? p.diff : p.pay)}${p.status !== "pending" && p.diff > 0.004 ? " more (the bill changed)" : ""}. Details and payment: ${linkFor(S.id)}`;
   const s = sheet(`<div class="sheet-body">
-    <h2 class="sheet-title">${esc(p.name)}</h2>
+    <div class="person-head">${avatar(p, null, 48)}<div><h2 class="sheet-title">${esc(p.name)}</h2><p class="row-sub">${personLine(p, S.calc.people.find((x) => x.id === doc.payee?.personId), S.calc)}</p></div></div>
     <div class="paper-wrap flat"><div class="paper">
       ${p.items.map((it) => `<div class="r-line"><span>${esc(it.name)}${it.of > 1 ? ` <span class="muted">÷${it.of}</span>` : ""}</span><span class="num">${money(it.share)}</span></div>`).join("") || '<p class="muted">No dishes claimed</p>'}
       <div class="r-rule"></div>
       <div class="r-line"><span>Dishes</span><span class="num">${money(p.sub)}</span></div>
       ${S.calc.subtotal > 0 && p.sub > 0 ? S.calc.lines.map((l) => `<div class="r-line fee"><span>${esc(feeLabel(l))}</span><span class="num">${signed((l.amt * p.sub) / S.calc.subtotal)}</span></div>`).join("") : ""}
-      ${Math.abs(adj) >= 0.005 ? `<div class="r-line off"><span>${adj > 0 ? "Lost the game" : "Game discount"}</span><span class="num">${adj > 0 ? "+" : "−"}${money(Math.abs(adj))}</span></div>` : ""}
+      ${treatedOut.length ? treatedOut.map((x) => `<div class="r-line"><span>Treating ${esc(x.name)}</span><span class="num">${money(x.treatedAmt)}</span></div>`).join("") : ""}
+      ${p.treatedBy ? `<div class="r-line"><span>${esc(p.treatedBy)} is treating</span><span class="num">−${money(p.treatedAmt)}</span></div>` : ""}
+      ${doc.game?.loserId && Math.abs(gameDelta(p)) >= 0.005 ? `<div class="r-line"><span>${gameDelta(p) > 0 ? "Lost the game" : "Game"}</span><span class="num">${signed(gameDelta(p))}</span></div>` : ""}
       <div class="r-line total"><span>${payee ? "Their share" : "To pay"}</span><span class="num">${rm(p.pay)}</span></div>
+      ${p.status !== "pending" && p.paid != null ? `<div class="r-line ${Math.abs(p.diff) > 0.004 ? "off" : "muted"}"><span>Paid so far</span><span class="num">${money(p.paid)}</span></div>` : ""}
     </div></div>
     <div class="stack">
-      ${!payee && host ? `<button class="btn primary wide" data-mark>${p.status === "paid" ? "Mark as not paid" : "Mark as paid"}</button>` : ""}
-      ${!payee && !host && p.id === meId() && p.status !== "paid" ? `<button class="btn primary wide" data-sent>${p.status === "sent" ? "Undo I have paid" : "I have paid"}</button>` : ""}
+      ${!payee && host && !p.treatedBy ? `<button class="btn primary wide" data-mark>${p.status === "paid" && p.diff <= 0.004 ? "Mark as not paid" : p.status === "paid" ? `Mark the extra ${rm(p.diff)} as paid` : `Mark ${rm(p.pay)} as paid`}</button>` : ""}
+      ${!payee && !host && p.id === meId() && p.status === "pending" && p.pay > 0 ? `<button class="btn primary wide" data-pay-me>${icon("wallet")} Pay ${rm(p.pay)}</button>` : ""}
+      ${host && !payee && !p.treatedBy && p.pay > 0 && (p.status !== "paid" || p.diff > 0.004) ? `<a class="btn wide" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(remind)}">${icon("message")} Remind on WhatsApp</a>` : ""}
+      ${host && !payee ? `<label class="field"><span>Someone treating ${esc(p.name)}</span><select name="treat"><option value="">Nobody, ${esc(p.name)} pays</option>${others.map((x) => `<option value="${x.id}" ${(doc.treats || {})[p.id] === x.id ? "selected" : ""}>${esc(x.name)} pays for ${esc(p.name)}</option>`).join("")}</select></label>` : ""}
       ${p.id !== meId() ? `<button class="btn wide plain" data-me>This is me</button>` : ""}
       ${host && !payee ? `<button class="btn wide plain danger-text" data-rm>Remove from bill</button>` : ""}
-    </div></div>`);
+    </div></div>`, { tall: host });
   const on = (sel, fn) => { const b = $(sel, s); if (b) b.onclick = fn; };
-  on("[data-mark]", async () => { s.close(); await setStatus(p.id, p.status === "paid" ? "pending" : "paid"); });
-  on("[data-sent]", async () => { s.close(); await setStatus(p.id, p.status === "sent" ? "pending" : "sent"); });
+  on("[data-mark]", async () => { s.close(); await setStatus(p.id, p.status === "paid" && p.diff <= 0.004 ? "pending" : "paid"); });
+  on("[data-pay-me]", () => { s.close(); paySheet(); });
   on("[data-me]", () => { setLocal(S.id, { me: p.id }); S.sel = new Set([p.id]); s.close(); render(); });
+  const tr = $("[name=treat]", s);
+  if (tr) tr.onchange = async () => {
+    const treats = { ...(doc.treats || {}) };
+    if (tr.value) { treats[p.id] = tr.value; delete treats[tr.value]; } else delete treats[p.id];
+    doc.treats = treats;
+    s.close(); render(true);
+    await save(doc, true);
+  };
   on("[data-rm]", async () => {
     s.close();
     if (!(await confirmSheet(`Remove ${p.name}`, "Their claimed dishes go back to unassigned", "Remove"))) return;
@@ -692,18 +779,37 @@ function personSheet(id) {
   });
 }
 
+// How much the game moved this person's share (before any treat).
+function gameDelta(p) {
+  const doc = S.bill.doc;
+  const clone = S.calc.people.map((x) => ({ ...x, due: x.gross }));
+  applyStakes(clone, doc);
+  const me = clone.find((x) => x.id === p.id);
+  return me.due - me.gross;
+}
 function summary() {
   const c = S.calc, doc = S.bill.doc, pay = doc.payee || {};
   const payee = c.people.find((p) => p.id === pay.personId);
-  const lines = [`${doc.title}`, `Total ${rm(c.total)}${payee ? `, pay ${payee.name}` : ""}`, ""];
-  for (const p of c.people) lines.push(`${p.name}: ${rm(p.pay)} ${p === payee ? "(paid the bill)" : p.status === "paid" ? "✅" : "⏳"}`);
+  const lines = [`${doc.title}`, `Total ${rm(c.total)}${payee ? `, pay ${payee.name}` : ""}${c.even ? `, split evenly` : ""}`, ""];
+  for (const p of c.people) {
+    let tail = p === payee ? "(paid the bill)" : p.treatedBy ? `(${p.treatedBy} is treating)`
+      : p.status === "paid" && p.diff > 0.004 ? `⏳ ${rm(p.diff)} more` : p.diff < -0.004 ? `✅ gets ${rm(-p.diff)} back`
+      : p.status === "paid" ? "✅" : p.pay > 0 ? "⏳" : "";
+    lines.push(`${p.name}: ${rm(p.pay)} ${tail}`.trim());
+  }
   const loser = c.people.find((p) => p.id === doc.game?.loserId);
   if (loser) lines.push("", `${loser.name} lost the game: ${doc.stakes.kind === "bounty" ? `RM ${money(doc.stakes.amount)} extra` : STAKES[doc.stakes.kind].label.toLowerCase()}`);
   if (pay.duitnow) lines.push("", `DuitNow: ${pay.duitnow}`);
-  lines.push("", linkFor(S.id));
+  lines.push("", `Claim your dishes and pay: ${linkFor(S.id)}`);
   return lines.join("\n");
 }
 
+// The phone's share sheet (WhatsApp is in it); a desktop browser gets WhatsApp Web.
+function shareSummary() {
+  const text = summary();
+  if (touch && navigator.share) return navigator.share({ text }).catch(() => {});
+  window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, "_blank", "noopener");
+}
 // ---------- Game setup ----------
 function playSheet() {
   const doc = S.bill.doc;
@@ -714,7 +820,7 @@ function playSheet() {
     ["finger", "finger", "Last finger", "Everyone holds the screen. Lift early or last and you pay"],
     ["wheel", "wheel", "Roulette", "Spin the wheel. Can be weighted by meal"]];
   const body = () => `<div class="sheet-body">
-    <h2 class="sheet-title">Play for it</h2>
+    <h2 class="sheet-title">Play for the loose change</h2><p class="sheet-note">Just for fun. The bill is already split fairly; this only decides who covers the sen or a small bounty</p>
     ${S.calc.unassigned > 0 ? `<p class="sheet-note warn left">${rm(S.calc.unassigned)} is still unassigned. Claim it first so the stakes are right</p>` : ""}
     ${S.calc.people.some((p) => p.status !== "pending" && p.id !== doc.payee?.personId) ? `<p class="sheet-note left">Some people already paid. Their amount can change after the game</p>` : ""}
     <h3 class="group-label">What is on the line</h3>

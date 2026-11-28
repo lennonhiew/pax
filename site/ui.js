@@ -5,6 +5,23 @@ export const buzz = (ms = 8) => navigator.vibrate?.(ms);
 export const $ = (sel, root = document) => root.querySelector(sel);
 export const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 
+// iOS Safari gives a programmatically focused field the cursor but no keyboard, and then ignores
+// taps on it because it is "already focused". So on touch phones the person taps the field themselves.
+export const touch = matchMedia("(pointer: coarse)").matches;
+export function autofocus(el) { if (!touch && el) setTimeout(() => el.focus(), 350); }
+
+// A file input must live in the page on iOS, or the chosen photo can be lost before it is read.
+export function pickFile(capture) {
+  return new Promise((ok) => {
+    const i = document.createElement("input");
+    i.type = "file"; i.accept = "image/*"; i.hidden = true;
+    if (capture) i.capture = "environment";
+    i.onchange = () => { ok(i.files[0] || null); i.remove(); };
+    document.body.append(i);
+    i.click();
+  });
+}
+
 let toastTimer;
 export function toast(text) {
   const t = $("#toast");
