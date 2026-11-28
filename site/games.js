@@ -31,12 +31,13 @@ export function blindStop(players) {
         <div class="game-top"><span class="muted">${i + 1} of ${players.length}</span></div>
         <div class="game-mid">
           <p class="game-who">${esc(p.name)}</p>
-          <p class="game-clock" aria-live="off">0.00</p>
+          <div class="dial"><svg viewBox="0 0 120 120" aria-hidden="true"><circle class="track" cx="60" cy="60" r="56"/><circle class="arc" cx="60" cy="60" r="56" pathLength="100"/><circle class="goal" cx="60" cy="4" r="3"/></svg>
+          <p class="game-clock" aria-live="off">0.00</p></div>
           <p class="game-hint">Stop at exactly 5.00 s. The clock hides after 2 s</p>
         </div>
         <button class="game-pad" data-pad>Tap to start</button>`;
       $("[data-quit]", el).onclick = quit;
-      const clock = $(".game-clock", el), pad = $("[data-pad]", el);
+      const clock = $(".game-clock", el), pad = $("[data-pad]", el), arc = $(".arc", el);
       let t0 = 0;
       pad.addEventListener("pointerdown", function start(e) {
         e.preventDefault();
@@ -48,7 +49,11 @@ export function blindStop(players) {
         const tick = () => {
           const s = (performance.now() - t0) / 1000;
           clock.textContent = s.toFixed(2);
-          clock.style.opacity = s < 1.5 ? 1 : Math.max(0, 1 - (s - 1.5) / 0.5);
+          const fade = s < 1.5 ? 1 : Math.max(0, 1 - (s - 1.5) / 0.5);
+          clock.style.opacity = fade;
+          // The arc sweeps toward the 5 s mark at the top, then hides with the digits.
+          arc.style.strokeDashoffset = 100 - Math.min(100, (s / 5) * 100);
+          arc.style.opacity = fade;
           raf = requestAnimationFrame(tick);
         };
         tick();
@@ -61,6 +66,9 @@ export function blindStop(players) {
           results.push({ p, s, off: Math.abs(s - 5) });
           clock.textContent = s.toFixed(2);
           clock.style.opacity = 1;
+          arc.style.opacity = 1;
+          arc.style.strokeDashoffset = 100 - Math.min(100, (s / 5) * 100);
+          el.classList.toggle("over", s > 5);
           pad.classList.remove("running");
           const last = i === players.length - 1;
           $(".game-hint", el).textContent = `${(s - 5 >= 0 ? "+" : "−") + Math.abs(s - 5).toFixed(2)} s off`;

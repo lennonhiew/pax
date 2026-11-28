@@ -409,6 +409,21 @@ button.row:active, a.row:active { background: var(--fill); }
 .game-pad.wait { opacity: 0.4; pointer-events: none; }
 .game-pad:disabled { opacity: 0.5; }
 
+/* Blind stop: Apple Stopwatch-style dial and round Start/Stop button */
+.dial { position: relative; width: min(72vw, 300px); aspect-ratio: 1; display: grid; place-items: center; margin: 8px 0; }
+.dial svg { position: absolute; inset: 0; width: 100%; height: 100%; transform: rotate(-90deg); }
+.dial .track { fill: none; stroke: var(--fill); stroke-width: 3; }
+.dial .arc { fill: none; stroke: var(--accent); stroke-width: 3; stroke-linecap: round; stroke-dasharray: 100; stroke-dashoffset: 100; }
+.blind.over .dial .arc { stroke: var(--red); }
+.dial .goal { fill: var(--ink); transform: rotate(90deg); transform-origin: 60px 60px; }
+.dial .game-clock { font-size: clamp(64px, 20vw, 88px); }
+.blind .game-pad {
+  align-self: center; width: 168px; height: 168px; min-height: 0; border-radius: 50%; padding: 0 20px;
+  font-size: 19px; line-height: 1.2; background: var(--green-tint); color: var(--green);
+  box-shadow: inset 0 0 0 3px var(--bg), inset 0 0 0 5px var(--green-tint); margin-bottom: 12px;
+}
+.blind .game-pad.running { background: var(--red-tint); color: var(--red); box-shadow: inset 0 0 0 3px var(--bg), inset 0 0 0 5px var(--red-tint); }
+.blind .game-pad.wait { opacity: 0.4; }
 .fingers .game-mid.pass { pointer-events: none; }
 .finger-field { position: absolute; inset: 0; pointer-events: none; }
 .dot { position: absolute; left: 0; top: 0; width: 96px; height: 96px; border-radius: 50%; border: 3px solid var(--accent); background: var(--accent-tint); transition: border-color 120ms, opacity 200ms; }
