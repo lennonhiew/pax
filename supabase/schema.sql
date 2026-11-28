@@ -148,6 +148,28 @@ begin
     updated_at = now() where id = p_id;
 end $$;
 
+-- AI receipt reading costs money per photo, so the edge function (service role only) asks here first:
+-- only the bill's host may scan, at most 10 photos per bill and 200 per day across all bills.
+create table if not exists public.pax_scans (
+  bill_id text not null,
+  at timestamptz not null default now()
+);
+alter table public.pax_scans enable row level security;
+revoke all on public.pax_scans from anon, authenticated;
+
+create or replace function public.pax_scan_allow(p_id text, p_token text) returns text
+language plpgsql security definer set search_path = public as $$
+begin
+  if not exists (select 1 from pax_bills where id = p_id and token_hash = pax_hash(p_token)) then return 'not_host'; end if;
+  if (select count(*) from pax_scans where bill_id = p_id) >= 10 then return 'bill_limit'; end if;
+  if (select count(*) from pax_scans where at > now() - interval '1 day') >= 200 then return 'daily_limit'; end if;
+  delete from pax_scans where at < now() - interval '7 days';
+  insert into pax_scans (bill_id) values (p_id);
+  return 'ok';
+end $$;
+revoke all on function public.pax_scan_allow(text, text) from public, anon, authenticated;
+grant execute on function public.pax_scan_allow(text, text) to service_role;
+
 do $$
 declare f text;
 begin

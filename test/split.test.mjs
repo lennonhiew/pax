@@ -106,4 +106,75 @@ assert.deepEqual(s.fees.map((x) => [x.name, x.rate, x.amount]), [
 const sf = feesFromScan(s.fees, s.subtotal);
 assert.deepEqual(sf.map((x) => [x.type, x.rate ?? x.amount]), [["pct", -10], ["pct", 10], ["pct", 6], ["amt", 1]]);
 assert.equal(compute({ people: [{ id: "a" }], claims: [["1", "a"]], doc: { items: [{ id: "1", price: 14.4 }], fees: sf } }).total, 16.12);
+// Real receipt 1 (RON Thai, thermal): menu codes, Qty column, set drinks on "- " lines, a wrapped name.
+const ron = parseReceipt(`***This is not a receipts***
+RON Thai
+Tel.:+601131416100
+75, Jalan PJS 11/7, Bandar Sunway
+GST:
+Table :R1
+Order:35
+Order type:Dine In
+Create time:2026/10/13 21:18:29
+Pax:1
+Item                      Qty  Subt.
+P11. Butter Chicken Rice    1   13.90
+ - Pandan Lemongrass
+P1. Pad Krapaw Chicken   Rice   1   10.90
+ - Pandan Lemongrass
+P11. Butter Chicken Rice    1   16.90
+ - Green Thai Tea
+P1. Pad Krapaw Chicken   Rice   1   13.90
+ - Thai Tea
+P2. Pineapple   Fried Rice -   1   11.90
+Chicken
+ - Pandan Lemongrass
+Subtotal 67.50
+Service fee 10% 6.75
+Total 74.25
+Unpaid:74.25
+Member:LG`);
+assert.deepEqual(ron.items.map((i) => [i.name, i.price]), [
+  ["Butter Chicken Rice + Pandan Lemongrass", 13.9],
+  ["Pad Krapaw Chicken Rice + Pandan Lemongrass", 10.9],
+  ["Butter Chicken Rice + Green Thai Tea", 16.9],
+  ["Pad Krapaw Chicken Rice + Thai Tea", 13.9],
+  ["Pineapple Fried Rice Chicken + Pandan Lemongrass", 11.9],
+]);
+assert.equal(ron.subtotal, 67.5); assert.equal(ron.total, 74.25);
+assert.deepEqual(ron.fees, [{ name: "Service charge", rate: 10, amount: 6.75 }]);
+const ronFees = feesFromScan(ron.fees, ron.subtotal);
+assert.equal(compute({ people: [{ id: "a" }], claims: [["1", "a"]], doc: { items: [{ id: "1", price: 67.5 }], fees: ronFees } }).total, 74.25);
+
+// Photo noise seen when reading the RON Thai photo on a phone.
+const noisy = parseReceipt("“3 P11. Butter Chicken Rice        1     16.90\n2. Pineapple Fried Rice   1   11.90");
+assert.deepEqual(noisy.items.map((i) => i.name), ["Butter Chicken Rice", "Pineapple Fried Rice"]);
+
+// Real receipt 2 (POS screen): leading qty, codes, "RM" before prices, "(Chicken)" wrapped,
+// "Gross total" is the subtotal, SST listed before service and both on food only.
+const pos = parseReceipt(`Table: T05 (68896)
+1 S06 Phad Prik Kaeng Kati Raad Khao   RM17.70
+(Chicken)
+1 S03 Stir fried Tom Yum paste with fry egg   RM19.70
+(Beef)
+1 D28 Coconut Smoothie   RM12.90
+Remark
+Gross total   RM50.30
+SST 6%   RM3.02
+SERVICE CHARGE 10%   RM5.03
+Bill rounding   RM0.00
+Total   RM58.35`);
+assert.deepEqual(pos.items.map((i) => [i.name, i.price]), [
+  ["Phad Prik Kaeng Kati Raad Khao (Chicken)", 17.7],
+  ["Stir fried Tom Yum paste with fry egg (Beef)", 19.7],
+  ["Coconut Smoothie", 12.9],
+]);
+assert.equal(pos.subtotal, 50.3); assert.equal(pos.total, 58.35);
+const posFees = feesFromScan(pos.fees, pos.subtotal);
+assert.deepEqual(posFees.map((x) => [x.name, x.rate, x.compound]), [["SST", 6, false], ["Service charge", 10, false]]);
+const posBill = { people: [{ id: "a", name: "You" }, { id: "b", name: "Friend" }], claims: [["s03", "a"], ["d28", "a"], ["s06", "b"]],
+  doc: { items: [{ id: "s06", price: 17.7 }, { id: "s03", price: 19.7 }, { id: "d28", price: 12.9 }], fees: posFees, charges: { round: false } } };
+const pr = compute(posBill);
+assert.equal(pr.total, 58.35);
+assert.equal(pr.people[0].pay, 37.82); // 32.60 × 1.16, as worked out by hand from the screen
 console.log("all split + parser tests pass");

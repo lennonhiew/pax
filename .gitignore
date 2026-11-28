@@ -1,1 +1,3 @@
 supabase/.temp/
+site/.fixtures/
+node_modules/

@@ -1,1 +1,1 @@
-{"type":"module","private":true}
+{"type":"module","private":true,"devDependencies":{"sharp":"^0.33.5","tesseract.js":"^5.1.1"}}

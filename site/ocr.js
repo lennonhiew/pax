@@ -18,25 +18,20 @@ async function worker(onProgress) {
       const w = await window.Tesseract.createWorker("eng", 1, {
         logger: (m) => m.status === "recognizing text" && onProgress?.(m.progress),
       });
-      await w.setParameters({ tessedit_pageseg_mode: "6", preserve_interword_spaces: "1" });
+      await w.setParameters({ tessedit_pageseg_mode: TUNE.psm, preserve_interword_spaces: "1" });
       return w;
     })().catch((e) => { workerP = null; throw e; });
   }
   return workerP;
 }
 
-// Greyscale, stretch contrast and cap the size so thermal print reads cleanly and fast.
-export async function prepare(file) {
-  const bmp = await createImageBitmap(file);
-  const scale = Math.min(1, 1800 / Math.max(bmp.width, bmp.height));
-  const c = document.createElement("canvas");
-  c.width = Math.round(bmp.width * scale); c.height = Math.round(bmp.height * scale);
-  const g = c.getContext("2d", { willReadFrequently: true });
-  g.drawImage(bmp, 0, 0, c.width, c.height);
-  // Black and white with a local threshold (Bradley): each pixel is compared with the average of the
-  // area around it, so shadows and uneven light across a photo don't swallow the digits.
-  const W = c.width, H = c.height;
-  const img = g.getImageData(0, 0, W, H), d = img.data;
+// Settings tuned on real receipt photos (test/bench.mjs). LONG = target long side in pixels.
+export const TUNE = { long: 2400, div: 32, t: 0.15, psm: "4" };
+
+// Black and white with a local threshold (Bradley): each pixel is compared with the average of the
+// area around it, so shadows and uneven light across a photo don't swallow the digits.
+// d = RGBA bytes, changed in place. Pure, so the browser and the Node benchmark share it.
+export function toBW(d, W, H, { div = TUNE.div, t = TUNE.t } = {}) {
   const sum = new Float64Array((W + 1) * (H + 1));
   for (let y = 0; y < H; y++) {
     let row = 0;
@@ -46,7 +41,7 @@ export async function prepare(file) {
       sum[(y + 1) * (W + 1) + x + 1] = sum[y * (W + 1) + x + 1] + row;
     }
   }
-  const r = Math.max(8, Math.round(Math.max(W, H) / 32)), t = 0.15;
+  const r = Math.max(8, Math.round(Math.max(W, H) / div));
   for (let y = 0; y < H; y++) {
     const y0 = Math.max(0, y - r), y1 = Math.min(H, y + r + 1);
     for (let x = 0; x < W; x++) {
@@ -59,18 +54,31 @@ export async function prepare(file) {
       d[i + 3] = 255;
     }
   }
+  return d;
+}
+
+export async function prepare(file) {
+  const bmp = await createImageBitmap(file);
+  const scale = TUNE.long / Math.max(bmp.width, bmp.height);
+  const c = document.createElement("canvas");
+  c.width = Math.round(bmp.width * scale); c.height = Math.round(bmp.height * scale);
+  const g = c.getContext("2d", { willReadFrequently: true });
+  g.imageSmoothingQuality = "high";
+  g.drawImage(bmp, 0, 0, c.width, c.height);
+  const img = g.getImageData(0, 0, c.width, c.height);
+  toBW(img.data, c.width, c.height);
   g.putImageData(img, 0, 0);
   return c;
 }
-
 export async function readReceipt(file, onProgress) {
   const [w, canvas] = await Promise.all([worker(onProgress), prepare(file)]);
   const { data } = await w.recognize(canvas);
   return parseReceipt(data.text);
 }
 
-const SKIP = /\b(sub\s*-?\s*total|total|subtotal|sst|gst|tax|service|svc|s\.?\s*charge|round|rounding|cash|change|tender|card|visa|master|debit|credit|balance|amount|amt|paid|tng|ewallet|duitnow|qr|invoice|receipt|table|tbl|pax|cashier|date|time|tel|phone|order|bill|no\.|thank|discount|disc)\b/i;
-const PRICE = /(-?\d{1,4}[.,]\d{2})\s*[A-Z*]{0,2}\s*$/;
+const SKIP = /\b(sub\s*-?\s*total|total|subtotal|sst|gst|tax|service|svc|s\.?\s*charge|round|rounding|cash|change|tender|card|visa|master|debit|credit|balance|amount|amt|paid|tng|ewallet|duitnow|qr|invoice|receipt|table|tbl|pax|cashier|date|time|tel|phone|order|bill|no\.|thank|discount|disc|remarks?|notes?)\b/i;
+// A price at the end of the line, with or without "RM" in front ("RM17.70", "RM 17.70", "17.70").
+const PRICE = /(?:\bRM\s?)?(-?\d{1,4}[.,]\d{2})\s*[A-Z*]{0,2}\s*$/;
 // Thermal print often loses the dot: "TEH TARIK      750" or "i890". A right-hand column of 3–5
 // digit-like characters after a wide gap is read as sen.
 const NODOT = /\s{2,}([0-9iIl|oO]{3,5})\s*$/;
@@ -117,26 +125,52 @@ function feeOf(line, m) {
   return { name, rate, amount };
 }
 
+const SUBTOTAL = /sub\s*-?\s*total|gross\s*(total|amount|amt)|food\s*total|total\s*before|nett?\s*sales/i;
+const TOTAL = /\b(grand\s*total|nett?\s*total|total\s*(due|payable|amount)|amount\s*due|total)\b/i;
+// Menu codes in front of names: "S06", "P11.", "D28", "A1)".
+const CODE = /^[A-Z]{1,2}\d{1,3}[a-z]?[.,)]?\s+/;
+
+function cleanName(s) {
+  return s.replace(/[|]+/g, " ").replace(/\s+/g, " ")
+    .replace(/^[^A-Za-z0-9(\u00C0-\uFFFF]+/, "").replace(/[^A-Za-z0-9)\u00C0-\uFFFF]+$/, "").trim();
+}
+const sentence = (s) => (s === s.toUpperCase() && /[A-Z]/.test(s) ? s[0] + s.slice(1).toLowerCase() : s);
+
 export function parseReceipt(text) {
   const items = [];
   const found = { total: null, subtotal: null, fees: [] };
   let afterTotal = false;
+  let last = null; // the dish on the line above, which a wrapped line or a "- add-on" belongs to
   for (let raw of text.split(/\r?\n/)) {
     const wide = raw.replace(/[_~`]+/g, " ").trim();
     const line = wide.replace(/\s+/g, " ");
     if (!line) continue;
     const m = price(wide);
-    if (m && /\btotal\b/i.test(line) && !/sub/i.test(line)) { if (found.total == null) found.total = m.value; afterTotal = true; continue; }
-    if (m && /sub\s*-?\s*total/i.test(line)) { found.subtotal = m.value; continue; }
+    if (m && SUBTOTAL.test(line)) { found.subtotal = m.value; last = null; continue; }
+    if (m && TOTAL.test(line)) { if (found.total == null) found.total = m.value; afterTotal = true; last = null; continue; }
     const fee = feeOf(line, m);
     if (fee) {
       // Tax summaries printed under the total repeat the SST line; keep the first of each.
-      if (!afterTotal && !found.fees.some((f) => f.name === fee.name)) found.fees.push(fee);
+      // A zero line ("Bill rounding RM0.00") changes nothing, so it is left out.
+      if (!afterTotal && !(fee.amount === 0 && fee.rate == null) && !found.fees.some((f) => f.name === fee.name)) found.fees.push(fee);
+      last = null;
       continue;
     }
-    if (!m || afterTotal || SKIP.test(line)) continue;
+    if (afterTotal) continue;
+    if (!m) {
+      // A line with no price right under a dish continues it: "(Chicken)", "- Pandan Lemongrass", "Chicken".
+      if (last && line.length <= 40 && !SKIP.test(line) && /[A-Za-z]/.test(line)) {
+        const bit = cleanName(line.replace(/^[-+*•]\s*/, ""));
+        if (!bit) continue;
+        if (/^[-+*•]/.test(line)) last.addons.push(sentence(bit));
+        else if (/^\(/.test(line) || last.open) { last.name = `${last.name} ${sentence(bit)}`; last.open = false; }
+        else last = null;
+      }
+      continue;
+    }
+    if (SKIP.test(line)) { last = null; continue; }
     const value = m.value;
-    if (!(value > 0) || value > 2000) continue;
+    if (!(value > 0) || value > 2000) { last = null; continue; }
     let name = wide.slice(0, m.at).replace(/[|]+/g, " ").replace(/\s+/g, " ").trim();
     let qty = 1;
     const q = name.match(/^(\d{1,2})\s*[xX@*]?\s+(.+)$/) || name.match(/^(.+?)\s+[xX@]\s*(\d{1,2})$/);
@@ -147,10 +181,18 @@ export function parseReceipt(text) {
     }
     // Drop a trailing unit price ("Teh ais 2 2.50 5.00" → name "Teh ais", qty 2).
     name = name.replace(/\s+\d{1,4}[.,]\d{2}$/, "").replace(/\s+\d{1,2}$/, (s) => { if (qty === 1) qty = Number(s); return ""; });
-    name = name.replace(/^[^A-Za-z0-9\u00C0-\uFFFF]+/, "").replace(/[^A-Za-z0-9)\u00C0-\uFFFF]+$/, "").trim();
-    if (name.length < 2 || !/[A-Za-z\u00C0-\uFFFF]/.test(name)) continue;
-    if (name === name.toUpperCase()) name = name[0] + name.slice(1).toLowerCase();
-    items.push({ name: qty > 1 ? `${name} ×${qty}` : name, price: value });
+    const open = /[-(]\s*$/.test(name); // the name runs on to the next line: "Pineapple Fried Rice -"
+    // Photo noise before a menu code ("“3 P11. Butter…"), or a code that lost its letter ("2. Pineapple…").
+    name = cleanName(name).replace(/^.{1,4}?\s(?=[A-Z]{1,2}\d{1,3}[.,)]\s)/, "").replace(CODE, "").replace(/^\d{1,2}[.,)]\s+(?=[A-Za-z])/, "");
+    if (name.length < 2 || !/[A-Za-z\u00C0-\uFFFF]/.test(name)) { last = null; continue; }
+    last = { name: sentence(name), qty, price: value, addons: [], open };
+    items.push(last);
   }
-  return { items, ...found };
+  return {
+    items: items.map((it) => {
+      const base = it.addons.length ? `${it.name} + ${it.addons.join(" + ")}` : it.name;
+      return { name: it.qty > 1 ? `${base} ×${it.qty}` : base, price: it.price };
+    }),
+    ...found,
+  };
 }

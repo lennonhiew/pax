@@ -501,7 +501,7 @@ function shareSheet() {
 async function scan() {
   const s = sheet(`<div class="sheet-body">
     <h2 class="sheet-title">Scan receipt</h2>
-    <p class="sheet-note">Flat, well lit, the whole list in frame. Reading happens on this phone</p>
+    <p class="sheet-note">Flat, well lit, the whole bill in frame, including the charges and total. A photo of the till screen works too</p>
     <div class="stack"><button class="btn primary wide" data-cam>${icon("camera")} Take photo</button><button class="btn wide" data-lib>Choose from photos</button></div>
   </div>`);
   const go = async (capture) => {
@@ -514,9 +514,55 @@ async function scan() {
   $("[data-lib]", s).onclick = () => go(false);
 }
 
+// Shrinks the photo to a sharp JPEG for the AI reader (about 300 KB).
+async function jpegBase64(file, long = 2000) {
+  const bmp = await createImageBitmap(file);
+  const s = Math.min(1, long / Math.max(bmp.width, bmp.height));
+  const c = document.createElement("canvas");
+  c.width = Math.round(bmp.width * s); c.height = Math.round(bmp.height * s);
+  c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+  return c.toDataURL("image/jpeg", 0.88).split(",")[1];
+}
+
+// AI reading (Claude, via the pax-scan edge function). Returns null when it is not set up or
+// fails, so the on-phone reader takes over.
+async function readWithAI(file) {
+  const token = local(S.id).token;
+  if (!token) return null;
+  try {
+    const res = await fetch(`${CONFIG.supabaseUrl}/functions/v1/pax-scan`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", apikey: CONFIG.anonKey, Authorization: `Bearer ${CONFIG.anonKey}` },
+      body: JSON.stringify({ bill: S.id, token, image: await jpegBase64(file) }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (res.ok) return normalizeAI(body);
+    if (body.error === "bill_limit") toast("This bill has used its 10 AI scans. Reading on this phone instead");
+    else if (body.error === "unreadable") toast("The photo is too blurry to read. Reading on this phone instead");
+    return null;
+  } catch { return null; }
+}
+function normalizeAI(r) {
+  const name = (n) => /disc|promo|voucher/i.test(n) ? "Discount" : /round/i.test(n) ? "Rounding"
+    : /serv(ice)?\s*(charge|chg|fee)|\bsvc\b/i.test(n) ? "Service charge" : /\bsst\b/i.test(n) ? "SST" : /\bgst\b/i.test(n) ? "GST"
+    : n.replace(/\s*\d+(\.\d+)?\s*%/, "").trim() || "Charge";
+  return {
+    items: (r.items || []).map((i) => ({ name: String(i.name).slice(0, 60), price: Math.round(i.price * 100) / 100 })),
+    fees: (r.fees || []).map((f) => ({ name: name(String(f.name)), rate: f.rate, amount: f.amount == null ? null : Math.round(f.amount * 100) / 100 })),
+    subtotal: r.subtotal ?? null,
+    total: r.total ?? null,
+    ai: true,
+  };
+}
+
 async function reading(file) {
   const s = sheet(`<div class="sheet-body center"><h2 class="sheet-title">Reading the receipt</h2>
-    <div class="bar"><i style="width:4%"></i></div><p class="sheet-note" data-st>Loading the reader, about 10 MB the first time</p></div>`);
+    <div class="bar indeterminate"><i></i></div><p class="sheet-note" data-st>Reading every line and charge</p></div>`);
+  const ai = await readWithAI(file);
+  if (ai?.items.length) { s.close(); return reviewScan(ai); }
+  $(".bar", s).classList.remove("indeterminate");
+  $(".bar i", s).style.width = "4%";
+  $("[data-st]", s).textContent = "Reading on this phone. About 10 MB to load the first time";
   try {
     const { readReceipt } = await import("./ocr.js");
     const res = await readReceipt(file, (p) => { $(".bar i", s).style.width = Math.max(8, p * 100) + "%"; $("[data-st]", s).textContent = "Reading lines"; });
