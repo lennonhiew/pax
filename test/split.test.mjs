@@ -150,6 +150,43 @@ assert.equal(compute({ people: [{ id: "a" }], claims: [["1", "a"]], doc: { items
 const noisy = parseReceipt("“3 P11. Butter Chicken Rice        1     16.90\n2. Pineapple Fried Rice   1   11.90");
 assert.deepEqual(noisy.items.map((i) => i.name), ["Butter Chicken Rice", "Pineapple Fried Rice"]);
 
+// What the on-phone deep-learning reader (PaddleOCR + paddle-lines.js) produced for the two photos.
+const deepRon = parseReceipt(`Item     Qty Subt.
+P11. Butter Chicken Rice     1 13.90
+- Pandan LemongrasS
+P1. Pad Krapaw chicken Rice 1     10.90
+-Pandan Lemongrass
+P1.Pad Krapaw Chicken Rice 1     13.90
+P2. Pineapple Fried Rice -     1     11.90
+Chicken
+- Pandan Lemongrass
+Subtotal 67.50
+Service fee 10X 6.75
+Total 74.25
+Unaid:74.25`);
+assert.deepEqual(deepRon.items.map((i) => i.name), ["Butter Chicken Rice + Pandan LemongrasS", "Pad Krapaw chicken Rice + Pandan Lemongrass",
+  "Pad Krapaw Chicken Rice", "Pineapple Fried Rice Chicken + Pandan Lemongrass"]);
+assert.deepEqual(deepRon.fees, [{ name: "Service charge", rate: 10, amount: 6.75 }]);
+const deepPos = parseReceipt(`S06 Phad Prk Kaeng Katu Rad Khao RM17.70
+(Chicken)
+s03 Stir fled Tom Yum pastewthfy egg RM 19.70
+(Beel)
+028 Coconut Smoothie     RM 12.90
+Remark
+GroSs total     RM50.30
+5ST 6%     RM43.02
+SERVICE CHARGE 10%     8
+Bil rounding
+Total     RM58.35`);
+assert.deepEqual(deepPos.items.map((i) => i.price), [17.7, 19.7, 12.9]);
+assert.equal(deepPos.items[2].name, "Coconut Smoothie");
+const deepPosFees = feesFromScan(deepPos.fees, deepPos.subtotal);
+assert.deepEqual(deepPosFees.map((f) => [f.name, f.rate, !!f.compound]), [["SST", 6, false], ["Service charge", 10, false]]);
+assert.equal(compute({ people: [{ id: "a" }], claims: [["1", "a"]], doc: { items: [{ id: "1", price: 50.3 }], fees: deepPosFees } }).total, 58.35);
+
+// The browser run read "Remark" as a small-print "Remsrk": it must not become an add-on.
+assert.deepEqual(parseReceipt("028 Coconu Smoothie     RM 12.90\n- Remsrk\nGroSs total     RM50.30").items.map((i) => i.name), ["Coconu Smoothie"]);
+
 // Real receipt 2 (POS screen): leading qty, codes, "RM" before prices, "(Chicken)" wrapped,
 // "Gross total" is the subtotal, SST listed before service and both on food only.
 const pos = parseReceipt(`Table: T05 (68896)

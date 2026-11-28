@@ -1,9 +1,9 @@
 // Opens instantly from the phone's own copy, and fetches the newest version in the background for next time.
 // The page itself (the bill link) still goes to the network first. Bump CACHE on every deploy: the new
 // worker then downloads a complete, matching set of files before it takes over.
-const CACHE = "pax-v4";
+const CACHE = "pax-v5";
 const SHELL = ["./", "index.html", "style.css", "app.js", "api.js", "config.js", "split.js", "ui.js", "icons.js", "duitnow.js",
-  "games.js", "ocr.js", "vendor/supabase.js", "vendor/qrcode.js", "icon.svg", "manifest.webmanifest"];
+  "games.js", "ocr.js", "paddle-lines.js", "vendor/paddle.js", "vendor/supabase.js", "vendor/qrcode.js", "icon.svg", "manifest.webmanifest"];
 
 self.addEventListener("install", (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL))); self.skipWaiting(); });
 self.addEventListener("activate", (e) => {

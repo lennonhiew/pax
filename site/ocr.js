@@ -1,4 +1,5 @@
-// Receipt photo → dish lines. Tesseract runs on the phone, loaded from a CDN the first time it is needed.
+// Receipt photo → dish lines, read on the phone. A deep-learning reader (PaddleOCR) goes first; Tesseract,
+// loaded from a CDN only if needed, is the backup.
 
 const TESS = "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js";
 let workerP = null;
@@ -70,8 +71,59 @@ export async function prepare(file) {
   g.putImageData(img, 0, 0);
   return c;
 }
+// Deep-learning reader: PaddleOCR (PP-OCRv6 tiny, 6.4 MB) on ONNX Runtime WebAssembly, all on the phone.
+// On the two real test photos it read every price on the receipt and 6 of 7 on a till-screen photo,
+// where Tesseract read 7 of 8 and 0 of 7 (test/bench-paddle.mjs vs test/bench.mjs).
+let paddleP = null;
+function paddle() {
+  if (!paddleP) {
+    paddleP = (async () => {
+      const m = await import("./vendor/paddle.js");
+      const here = new URL(".", import.meta.url);
+      m.ort.env.wasm.wasmPaths = new URL("vendor/ort/", here).href;
+      m.ort.env.wasm.numThreads = 1; // GitHub Pages can't enable cross-origin isolation for threads
+      const s = new m.PaddleOcrService({
+        model: {
+          detection: new URL("models/PP-OCRv6_tiny_det.ort", here).href,
+          recognition: new URL("models/PP-OCRv6_tiny_rec.ort", here).href,
+          charactersDictionary: new URL("models/ppocrv6_tiny_dict.txt", here).href,
+        },
+        processing: { engine: "canvas-native" },
+      });
+      await s.initialize();
+      return s;
+    })().catch((e) => { paddleP = null; throw e; });
+  }
+  return paddleP;
+}
+
+// Big phone photos are shrunk first: the detector works at about this size anyway, and it is much faster.
+async function photoCanvas(file, long = 1800) {
+  const bmp = await createImageBitmap(file);
+  const s = Math.min(1, long / Math.max(bmp.width, bmp.height));
+  const c = document.createElement("canvas");
+  c.width = Math.round(bmp.width * s); c.height = Math.round(bmp.height * s);
+  const g = c.getContext("2d", { willReadFrequently: true });
+  g.imageSmoothingQuality = "high";
+  g.drawImage(bmp, 0, 0, c.width, c.height);
+  return c;
+}
+
 export async function readReceipt(file, onProgress) {
-  const [w, canvas] = await Promise.all([worker(onProgress), prepare(file)]);
+  try {
+    onProgress?.(0.1, "Loading the reader, about 18 MB the first time");
+    const [service, canvas] = await Promise.all([paddle(), photoCanvas(file)]);
+    onProgress?.(0.5, "Reading every line");
+    const { linesToText } = await import("./paddle-lines.js");
+    const res = await service.recognize(canvas);
+    const parsed = parseReceipt(linesToText(res.lines));
+    if (parsed.items.length) return parsed;
+  } catch (e) {
+    console.warn("Deep-learning reader failed, using Tesseract", e);
+  }
+  // Fallback: Tesseract (older devices, or if the models could not load).
+  onProgress?.(0.05, "Reading with the backup reader");
+  const [w, canvas] = await Promise.all([worker((p) => onProgress?.(p, "Reading with the backup reader")), prepare(file)]);
   const { data } = await w.recognize(canvas);
   return parseReceipt(data.text);
 }
@@ -93,13 +145,14 @@ function price(line) {
 
 // Extra charges, checked in this order ("Service tax" is a tax, not a service charge).
 const FEES = [
-  [/\b(sst|gst|vat|service\s*tax|sales\s*tax|gov(t|ernment)?\.?\s*tax|tax)\b/i, "SST"],
+  [/\b(sst|[5$]st|s[5$]t|gst|vat|service\s*tax|sales\s*tax|gov(t|ernment)?\.?\s*tax|tax)\b/i, "SST"],
   [/serv(ice)?\.?\s*(charge|chg|chrg|chge)|\bsvc\b|\bs\/c\b|\bsc\b|service/i, "Service charge"],
   [/\bdisc(ount)?\b|promo|voucher/i, "Discount"],
   [/round(ing)?|\brnd\b|\badj(ust(ment)?)?\b/i, "Rounding"],
   [/packag|take\s*-?\s*away|container|corkage|delivery|surcharge|cover\s*charge|plastic|pack(ing)?\s*fee|\bfee\b/i, null],
 ];
-const PCT = /(\d{1,2}(?:[.,]\d{1,2})?)\s*%/;
+// "10%", and the OCR slip "10X" for it.
+const PCT = /(\d{1,2}(?:[.,]\d{1,2})?)\s*[%Xx](?=\s|$)/;
 
 function feeOf(line, m) {
   if (/total|cash|change|tender|balance|paid/i.test(line)) return null;
@@ -119,6 +172,7 @@ function feeOf(line, m) {
   if (name === "SST") {
     const label = line.match(/\b(sst|gst|vat)\b/i);
     if (label) name = label[1].toUpperCase();
+    else if (/\b([5$]st|s[5$]t)\b/i.test(line)) name = "SST";
     else if (/service\s*tax/i.test(line)) name = "Service tax";
     else name = "Tax";
   }
@@ -128,7 +182,8 @@ function feeOf(line, m) {
 const SUBTOTAL = /sub\s*-?\s*total|gross\s*(total|amount|amt)|food\s*total|total\s*before|nett?\s*sales/i;
 const TOTAL = /\b(grand\s*total|nett?\s*total|total\s*(due|payable|amount)|amount\s*due|total)\b/i;
 // Menu codes in front of names: "S06", "P11.", "D28", "A1)".
-const CODE = /^[A-Z]{1,2}\d{1,3}[a-z]?[.,)]?\s+/;
+// Also with no space after the dot ("P1.Pad"), in lower case ("s03"), or with the letter read as 0 ("028").
+const CODE = /^(?:[A-Za-z]{1,2}\d{1,3}[a-z]?(?:[.,)]\s*|\s+)|0\d{1,2}\s+)/;
 
 function cleanName(s) {
   return s.replace(/[|]+/g, " ").replace(/\s+/g, " ")
@@ -161,7 +216,7 @@ export function parseReceipt(text) {
       // A line with no price right under a dish continues it: "(Chicken)", "- Pandan Lemongrass", "Chicken".
       if (last && line.length <= 40 && !SKIP.test(line) && /[A-Za-z]/.test(line)) {
         const bit = cleanName(line.replace(/^[-+*•]\s*/, ""));
-        if (!bit) continue;
+        if (!bit || /^re?m\w{2,4}s?$/i.test(bit)) continue; // "Remark" (and OCR slips like "Remsrk") is a label, not an add-on
         if (/^[-+*•]/.test(line)) last.addons.push(sentence(bit));
         else if (/^\(/.test(line) || last.open) { last.name = `${last.name} ${sentence(bit)}`; last.open = false; }
         else last = null;
