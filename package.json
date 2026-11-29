@@ -1,17 +1,18 @@
 {
-    "type":  "module",
-    "private":  true,
-    "devDependencies":  {
-                            "esbuild":  "^0.25.12",
-                            "onnxruntime-node":  "^1.23.2",
-                            "onnxruntime-web":  "^1.23.2",
-                            "ppu-paddle-ocr":  "^6.7.1",
-                            "sharp":  "^0.33.5",
-                            "tesseract.js":  "^5.1.1"
-                        },
-    "scripts":  {
-                    "test":  "node test/split.test.mjs",
-                    "build:paddle":  "esbuild build/paddle-entry.js --bundle --format=esm --minify --platform=browser --target=es2020 --external:@techstark/opencv-js --alias:onnxruntime-web=onnxruntime-web/wasm --outfile=site/vendor/paddle.js",
-                    "bench:paddle":  "node test/bench-paddle.mjs"
-                }
+    "type": "module",
+    "private": true,
+    "devDependencies": {
+        "esbuild": "^0.25.12",
+        "onnxruntime-node": "^1.23.2",
+        "onnxruntime-web": "^1.23.2",
+        "playwright": "^1.49.1",
+        "ppu-paddle-ocr": "^6.7.1",
+        "sharp": "^0.33.5",
+        "tesseract.js": "^5.1.1"
+    },
+    "scripts": {
+        "test": "node test/split.test.mjs",
+        "build:paddle": "esbuild build/paddle-entry.js --bundle --format=esm --minify --platform=browser --target=es2020 --external:@techstark/opencv-js --alias:onnxruntime-web=onnxruntime-web/wasm --outfile=site/vendor/paddle.js",
+        "bench:paddle": "node test/bench-paddle.mjs"
+    }
 }

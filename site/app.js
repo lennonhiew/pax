@@ -49,13 +49,7 @@ function route() {
     if (!S.sel.size && meId()) S.sel.add(meId());
     setLocal(S.id, { title: b.doc.title, total: compute(b).total });
     render();
-    if (first && !meId()) {
-      // This phone already knows its owner's name from an earlier bill: if the host added them, go straight in.
-      const known = store.get("name", "").trim().toLowerCase();
-      const match = known && b.people.find((p) => p.name.trim().toLowerCase() === known);
-      if (match) { setLocal(S.id, { me: match.id }); S.sel = new Set([match.id]); render(); }
-      else whoAreYou();
-    }
+    if (first && !meId()) whoAreYou();
   }, (on) => { S.live = on; const d = $(".live"); d && d.classList.toggle("off", !on); });
 }
 addEventListener("hashchange", route);
@@ -482,37 +476,47 @@ function addPerson() {
     catch (err) { toast(err.message); }
   };
   $("[data-go]", s).onclick = go;
-  inp.onkeydown = (e) => e.key === "Enter" && go();
+  // Must not return false for other keys: an on-handler returning false cancels the key, so nothing could be typed.
+  inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); go(); } });
 }
 
 function whoAreYou() {
   const people = S.bill.people;
+  const payeeId = S.bill.doc.payee?.personId;
+  // A name this phone used before is offered as one tap, never applied silently (the phone may be borrowed).
+  const known = store.get("name", "").trim();
+  const knownMatch = known && people.find((p) => p.name.trim().toLowerCase() === known.toLowerCase());
+  const others = people.filter((p) => p !== knownMatch);
   const s = sheet(`<div class="sheet-body">
     <h2 class="sheet-title">Who are you</h2>
-    ${people.length ? `<div class="group in-sheet">${people.map((p) => `<button class="row" data-pick="${p.id}"><span class="row-title">${esc(p.name)}</span>${icon("next", 18)}</button>`).join("")}</div>` : ""}
-    <label class="field"><span>${people.length ? "Not on the list" : "Your name"}</span><input name="n" maxlength="24" value="${esc(store.get("name", ""))}" placeholder="Your name" enterkeyhint="go"></label>
-    <button class="btn primary wide" data-go>${store.get("name", "") ? `Join as ${esc(store.get("name", ""))}` : "Join"}</button></div>`);
+    <p class="sheet-note">Pick your name, or type it if you are not on the list</p>
+    ${known ? `<button class="btn primary wide quick-me" data-known>I'm ${esc(known)}</button>` : ""}
+    ${others.length ? `<div class="group in-sheet">${others.map((p) => `<button class="row" data-pick="${p.id}">${avatar(p, people.indexOf(p), 32)}<span class="row-main"><span class="row-title">${esc(p.name)}</span>${p.id === payeeId ? '<span class="row-sub">Paid the restaurant</span>' : ""}</span>${icon("next", 18)}</button>`).join("")}</div>` : ""}
+    <label class="field"><span>${people.length ? "Not on the list? Your name" : "Your name"}</span><input name="n" maxlength="24" autocomplete="given-name" autocapitalize="words" placeholder="Your name" enterkeyhint="go"></label>
+    <button class="btn ${known ? "" : "primary"} wide" data-go>Join</button></div>`);
   const inp = $("[name=n]", s);
-  inp.oninput = () => { $("[data-go]", s).textContent = inp.value.trim() ? `Join as ${inp.value.trim()}` : "Join"; };
+  inp.addEventListener("input", () => { $("[data-go]", s).textContent = inp.value.trim() ? `Join as ${inp.value.trim()}` : "Join"; });
   const pickMe = (id) => {
     const name = S.bill.people.find((p) => p.id === id)?.name;
-    if (name) store.set("name", name); // next bill: straight in
+    if (name) store.set("name", name); // offered as one tap next time
     setLocal(S.id, { me: id }); S.sel = new Set([id]); s.close(); render();
   };
   $$("[data-pick]", s).forEach((b) => (b.onclick = () => pickMe(b.dataset.pick)));
-  const go = async () => {
-    if (!inp.value.trim()) return inp.focus();
+  const join = async (name) => {
     try {
-      const p = await api.join(S.id, inp.value);
+      const p = await api.join(S.id, name);
       store.set("name", p.name);
       S.bill.people.some((x) => x.id === p.id) || S.bill.people.push(p);
       pickMe(p.id);
     } catch (err) { toast(err.message); }
   };
+  const k = $("[data-known]", s);
+  if (k) k.onclick = () => (knownMatch ? pickMe(knownMatch.id) : join(known));
+  const go = () => (inp.value.trim() ? join(inp.value) : inp.focus());
   $("[data-go]", s).onclick = go;
-  inp.onkeydown = (e) => e.key === "Enter" && go();
+  // Must not return false for other keys: an on-handler returning false cancels the key, so nothing could be typed.
+  inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); go(); } });
 }
-
 // The group-chat invite: the phone's share sheet (WhatsApp is in it), or WhatsApp Web on a computer.
 function invite() {
   const d = S.bill.doc;
