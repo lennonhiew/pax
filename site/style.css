@@ -211,6 +211,10 @@ button.row:active, a.row:active { background: var(--fill); }
 .r-line.total { font-family: var(--display); font-weight: 600; font-size: 20px; line-height: 26px; letter-spacing: -0.024em; color: var(--ink); padding-top: 10px; }
 .r-line.off, .r-line.off .num { color: var(--red); }
 .r-line.muted, .r-line.muted .num { color: var(--muted); }
+.r-meta { grid-column: 2 / 4; display: flex; justify-content: space-between; gap: 12px; margin-top: 2px; min-width: 0; }
+.r-meta .r-who { margin-top: 0; min-width: 0; }
+.r-meta .r-each { margin-top: 0; flex: none; }
+.r-incl { font-size: 13px; letter-spacing: -0.006em; color: var(--muted); padding: 10px 0 2px; }
 .r-rule { border-top: 0.5px solid var(--line-strong); margin: 10px 0 8px; }
 .r-note { color: var(--muted); font-size: 13px; letter-spacing: -0.006em; padding-top: 8px; }
 

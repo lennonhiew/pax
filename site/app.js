@@ -200,17 +200,21 @@ function receiptTab(c, people) {
   if (S.editing && host) return `<div class="paper-wrap"><div class="paper">${head}${editRows(doc)}</div></div>${chargesEditor(doc)}`;
 
   const units = (it) => { const m = it.name.match(/\s*[×x](\d{1,2})$/); return m && +m[1] > 1 ? +m[1] : 0; };
+  // What a dish really costs: its price with every charge on the receipt (service, SST, discounts...) included,
+  // the same way each person's share is worked out. The menu price stays underneath for checking.
+  const charged = Math.abs(c.mult - 1) > 1e-9;
+  const final = (x) => x * c.mult;
+  const sub = (price, n) => n > 1 ? `${money(final(price) / n)} each` : charged ? `${money(price)} before charges` : "";
   const rows = doc.items.map((it) => {
-    if (c.even) return `<div class="r-item even"><span class="tick">${icon("check", 16)}</span><span class="r-name">${esc(it.name)}</span><span class="num">${money(it.price)}</span><span class="r-who">Everyone</span><span class="r-each num">${money(it.price / people.length)} each</span></div>`;
+    if (c.even) return `<div class="r-item even"><span class="tick">${icon("check", 16)}</span><span class="r-name">${esc(it.name)}</span><span class="num">${money(final(it.price))}</span><span class="r-meta"><span class="r-who">Everyone</span><span class="r-each num">${money(final(it.price) / people.length)} each</span></span></div>`;
     const who = c.claimedBy.get(it.id) || [];
     const names = who.map((id) => S.bill.people.find((p) => p.id === id)?.name).filter(Boolean);
     const mine = S.sel.size && [...S.sel].every((id) => who.includes(id));
     const everyone = who.length > 2 && who.length === people.length;
     return `<button class="r-item${mine ? " mine" : ""}${who.length ? "" : " open"}" data-item="${it.id}">
       <span class="tick">${mine ? icon("check", 16) : ""}</span>
-      <span class="r-name">${esc(it.name)}</span><span class="num">${money(it.price)}</span>
-      <span class="r-who">${everyone ? "Everyone" : names.length ? esc(names.join(", ")) : "Nobody yet"}</span>
-      <span class="r-each num">${who.length > 1 ? `${money(it.price / who.length)} each` : ""}</span>
+      <span class="r-name">${esc(it.name)}</span><span class="num">${money(final(it.price))}</span>
+      <span class="r-meta"><span class="r-who">${everyone ? "Everyone" : names.length ? esc(names.join(", ")) : "Nobody yet"}</span><span class="r-each num">${sub(it.price, who.length)}</span></span>
     </button>
     ${host && units(it) && !who.length ? `<button class="split-units" data-units="${it.id}">Split into ${units(it)} so each one can be claimed</button>` : ""}`;
   }).join("");
@@ -225,7 +229,7 @@ function receiptTab(c, people) {
   const diff = doc.receiptTotal ? c.total - doc.receiptTotal : 0;
   return `${mode}${people.length && !c.even ? chips(people) : ""}
     <div class="paper-wrap"><div class="paper">
-      ${head}${rows}${empty}
+      ${head}${charged && doc.items.length ? `<p class="r-incl">Prices include ${esc(listJoin(c.lines.map(feeLabel)))}</p>` : ""}${rows}${empty}
       ${doc.items.length ? `<div class="r-rule"></div>
       <div class="r-line"><span>Subtotal</span><span class="num">${money(c.subtotal)}</span></div>
       ${c.lines.map((l) => `<div class="r-line fee"><span>${esc(feeLabel(l))}</span><span class="num">${signed(l.amt)}</span></div>`).join("")}
@@ -250,6 +254,7 @@ function editRows(doc) {
     <div class="row-btns pad-t"><button class="btn" data-scan>${icon("camera")} Scan receipt</button></div>`;
 }
 
+const listJoin = (a) => a.length < 2 ? a.join("") : `${a.slice(0, -1).join(", ")} and ${a.at(-1)}`;
 const feeLabel = (f) => f.type === "pct" ? `${f.name} ${Math.abs(f.rate)}%` : f.name;
 const feeHow = (f) => f.type === "pct"
   ? `${Math.abs(f.rate)}% ${f.rate < 0 ? "off" : "of"} ${f.compound ? "food and the charges above" : "the food"}`
@@ -352,7 +357,7 @@ function dock(me, payee) {
   const extra = me.status !== "pending" && me.diff > 0.004;
   const back = me.status !== "pending" && me.diff < -0.004;
   const label = extra ? `<span class="warn-text">You owe ${rm(me.diff)} more</span>` : back ? `${esc(payee?.name || "")} owes you ${rm(-me.diff)} back`
-    : me.status === "paid" ? PAID_BADGE : me.status === "sent" ? `<span class="state sent">Sent, waiting for ${esc(payee?.name || "")}</span>` : "Your share";
+    : me.status === "paid" ? PAID_BADGE : me.status === "sent" ? `<span class="state sent">Sent, waiting for ${esc(payee?.name || "")}</span>` : Math.abs(S.calc.mult - 1) > 1e-9 ? "You pay, all charges in" : "You pay";
   const showPay = me.status === "pending" || extra;
   return `<div class="dock"><span class="dock-main"><span class="dock-label">${label}</span><span class="num big">${rm(extra ? me.diff : me.pay)}</span></span>
     ${showPay ? `<button class="btn primary" data-pay ${me.pay <= 0 ? "disabled" : ""}>${icon("wallet")} Pay${payee ? " " + esc(payee.name) : ""}</button>` : ""}</div>`;
