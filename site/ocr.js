@@ -128,7 +128,7 @@ export async function readReceipt(file, onProgress) {
   return parseReceipt(data.text);
 }
 
-const SKIP = /\b(sub\s*-?\s*total|total|subtotal|sst|gst|tax|service|svc|s\.?\s*charge|round|rounding|cash|change|tender|card|visa|master|debit|credit|balance|amount|amt|paid|tng|ewallet|duitnow|qr|invoice|receipt|table|tbl|pax|cashier|date|time|tel|phone|order|bill|no\.|thank|discount|disc|remarks?|notes?)\b/i;
+const SKIP = /\b(sub\s*-?\s*total|total|subtotal|sst|gst|tax|service|svc|s\.?\s*charge|round|rounding|cash|change|tender|card|visa|master|debit|credit|balance|amount|amt|paid|tng|ewallet|duitnow|qr|invoice|receipt|table|tbl|pax|cashier|date|time|tel|phone|order|bill|no\.|thank|discount|disc|remarks?|notes?|jumlah|bayaran|tunai|baki)\b/i;
 // A price at the end of the line, with or without "RM" in front ("RM17.70", "RM 17.70", "17.70").
 const PRICE = /(?:\bRM\s?)?(-?\d{1,4}[.,]\d{2})\s*[A-Z*]{0,2}\s*$/;
 // Thermal print often loses the dot: "TEH TARIK      750" or "i890". A right-hand column of 3–5
@@ -155,7 +155,7 @@ const FEES = [
 const PCT = /(\d{1,2}(?:[.,]\d{1,2})?)\s*[%Xx](?=\s|$)/;
 
 function feeOf(line, m) {
-  if (/total|cash|change|tender|balance|paid/i.test(line)) return null;
+  if (/tota|jumlah|cash|change|tender|balance|paid|bayaran/i.test(keyOf(line))) return null;
   const hit = FEES.find(([re]) => re.test(line));
   if (!hit) return null;
   const p = line.match(PCT);
@@ -179,8 +179,11 @@ function feeOf(line, m) {
   return { name, rate, amount };
 }
 
-const SUBTOTAL = /sub\s*-?\s*total|gross\s*(total|amount|amt)|food\s*total|total\s*before|nett?\s*sales/i;
-const TOTAL = /\b(grand\s*total|nett?\s*total|total\s*(due|payable|amount)|amount\s*due|total)\b/i;
+// Total and subtotal words are matched on a "key" of the line where look-alike characters are mapped back
+// to letters, so OCR slips like "T0TAL", "Tota1" and "Tota|" still count. Malay receipts say "Jumlah".
+const keyOf = (s) => s.toLowerCase().replace(/0/g, "o").replace(/[1|!]/g, "l").replace(/[5$]/g, "s");
+const SUBTOTAL = /sub\s*-?\s*tota|gross\s*(tota|amount|amt)|food\s*tota|tota\w*\s*before|nett?\s*sales|jumlah\s*kecil|sub\s*amount/;
+const TOTAL = /\b(grand\s*tota\w*|nett?\s*(tota\w*|amt|amount)|tota[li]\w*|tota|jumlah(\s*besar)?|amount\s*(due|payable)|balance\s*due|payable|bayaran|amaun|to\s*pay)\b/;
 // Menu codes in front of names: "S06", "P11.", "D28", "A1)".
 // Also with no space after the dot ("P1.Pad"), in lower case ("s03"), or with the letter read as 0 ("028").
 const CODE = /^(?:[A-Za-z]{1,2}\d{1,3}[a-z]?(?:[.,)]\s*|\s+)|0\d{1,2}\s+)/;
@@ -201,8 +204,9 @@ export function parseReceipt(text) {
     const line = wide.replace(/\s+/g, " ");
     if (!line) continue;
     const m = price(wide);
-    if (m && SUBTOTAL.test(line)) { found.subtotal = m.value; last = null; continue; }
-    if (m && TOTAL.test(line)) { if (found.total == null) found.total = m.value; afterTotal = true; last = null; continue; }
+    const key = keyOf(line);
+    if (m && SUBTOTAL.test(key)) { found.subtotal = m.value; last = null; continue; }
+    if (m && TOTAL.test(key)) { if (found.total == null) found.total = m.value; afterTotal = true; last = null; continue; }
     const fee = feeOf(line, m);
     if (fee) {
       // Tax summaries printed under the total repeat the SST line; keep the first of each.
@@ -223,7 +227,7 @@ export function parseReceipt(text) {
       }
       continue;
     }
-    if (SKIP.test(line)) { last = null; continue; }
+    if (SKIP.test(line) || SKIP.test(keyOf(line))) { last = null; continue; }
     const value = m.value;
     if (!(value > 0) || value > 2000) { last = null; continue; }
     let name = wide.slice(0, m.at).replace(/[|]+/g, " ").replace(/\s+/g, " ").trim();
@@ -243,10 +247,25 @@ export function parseReceipt(text) {
     last = { name: sentence(name), qty, price: value, addons: [], open };
     items.push(last);
   }
+  // Safety net for a total whose label could not be read: a "dish" that costs what the whole receipt (or its
+  // subtotal) costs, or what the dishes above it add up to, with or without the usual charges, is flagged.
+  // Flagged lines start unticked in the review so a real dish can still be kept with one tap.
+  const near = (a, b) => b > 0 && Math.abs(a - b) <= Math.max(0.05, b * 0.002);
+  let before = 0;
+  items.forEach((it, i) => {
+    const sumOthers = items.reduce((a, x) => a + (x === it ? 0 : x.price), 0);
+    const isTotal = (found.total && near(it.price, found.total)) || (found.subtotal && near(it.price, found.subtotal));
+    const isSum = i >= 2 && [1, 1.06, 1.08, 1.1, 1.16, 1.166, 1.188].some((k) => near(it.price, before * k));
+    if (items.length >= 3 && it.price >= Math.max(...items.filter((x) => x !== it).map((x) => x.price)) && (isTotal || isSum) && it.price > sumOthers * 0.6) {
+      it.suspect = true;
+      if (found.total == null && !found.subtotal) found.total = it.price;
+    }
+    before += it.price;
+  });
   return {
     items: items.map((it) => {
       const base = it.addons.length ? `${it.name} + ${it.addons.join(" + ")}` : it.name;
-      return { name: it.qty > 1 ? `${base} ×${it.qty}` : base, price: it.price };
+      return { name: it.qty > 1 ? `${base} ×${it.qty}` : base, price: it.price, ...(it.suspect ? { suspect: "total" } : {}) };
     }),
     ...found,
   };

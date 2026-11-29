@@ -580,16 +580,16 @@ async function reading(file) {
 }
 function reviewScan(res) {
   if (!res.items.length) { toast("No prices found. Try a flatter, brighter photo or type them in"); S.editing = true; return render(); }
-  const sum = res.items.reduce((a, i) => a + i.price, 0);
+  const sum = res.items.filter((i) => !i.suspect).reduce((a, i) => a + i.price, 0);
   const base = res.subtotal || sum;
   const fees = feesFromScan(res.fees, base);
   const feeAmt = feeLines({ fees }, base);
   const total = base + feeAmt.reduce((a, l) => a + l.amt, 0);
   const s = sheet(`<div class="sheet-body">
-    <h2 class="sheet-title">Found ${res.items.length} ${res.items.length === 1 ? "dish" : "dishes"}${fees.length ? ` and ${fees.length} ${fees.length === 1 ? "charge" : "charges"}` : ""}</h2>
+    <h2 class="sheet-title">Found ${res.items.filter((i) => !i.suspect).length} ${res.items.filter((i) => !i.suspect).length === 1 ? "dish" : "dishes"}${fees.length ? ` and ${fees.length} ${fees.length === 1 ? "charge" : "charges"}` : ""}</h2>
     <p class="sheet-note">Untick anything that is wrong. You can fix names and prices after</p>
     <div class="group in-sheet">${res.items.map((it, k) => `
-      <label class="row"><input type="checkbox" class="check" data-k="${k}" checked><span class="row-main"><span class="row-title">${esc(it.name)}</span></span><span class="num">${money(it.price)}</span></label>`).join("")}</div>
+      <label class="row"><input type="checkbox" class="check" data-k="${k}" ${it.suspect ? "" : "checked"}><span class="row-main"><span class="row-title">${esc(it.name)}</span>${it.suspect ? `<span class="row-sub warn-text">Looks like the bill total, not a dish. Tick it if it is a dish</span>` : ""}</span><span class="num">${money(it.price)}</span></label>`).join("")}</div>
     ${res.subtotal && Math.abs(res.subtotal - sum) > 0.005
       ? `<p class="sheet-note warn left">Dishes add up to RM ${money(sum)} but the receipt subtotal is RM ${money(res.subtotal)}. Check the prices after adding</p>`
       : `<p class="sheet-note left">Dishes add up to RM ${money(sum)}${res.subtotal ? ", same as the receipt" : ""}</p>`}

@@ -187,6 +187,24 @@ assert.equal(compute({ people: [{ id: "a" }], claims: [["1", "a"]], doc: { items
 // The browser run read "Remark" as a small-print "Remsrk": it must not become an add-on.
 assert.deepEqual(parseReceipt("028 Coconu Smoothie     RM 12.90\n- Remsrk\nGroSs total     RM50.30").items.map((i) => i.name), ["Coconu Smoothie"]);
 
+// Totals the reader garbled or wrote in Malay are not dishes.
+for (const label of ["T0TAL", "Tota1", "Tota|", "TOTAL (RM)", "Grand Total", "Nett Amt", "JUMLAH", "Jumlah Besar", "Amount Due", "Total Payable"]) {
+  const r = parseReceipt(`Nasi lemak 12.90\nTeh ais 3.50\nRoti canai 2.00\n${label}     18.40\nCash 20.00`);
+  assert.deepEqual(r.items.map((i) => i.name), ["Nasi lemak", "Teh ais", "Roti canai"], label);
+  assert.equal(r.total, 18.4, label);
+}
+const jk = parseReceipt("Nasi lemak 12.90\nTeh ais 3.50\nJumlah Kecil 16.40\nCukai SST 6% 0.98\nJumlah 17.38");
+assert.equal(jk.subtotal, 16.4); assert.equal(jk.total, 17.38); assert.equal(jk.items.length, 2);
+// A total line the reader could not read at all: flagged, not silently added.
+const lost = parseReceipt("Nasi lemak 12.90\nTeh ais 3.50\nRoti canai 2.00\nXq7#     21.45");
+assert.deepEqual(lost.items.map((i) => !!i.suspect), [false, false, false, true]); // 18.40 × 1.166 = 21.45
+const lost2 = parseReceipt("Nasi lemak 12.90\nTeh ais 3.50\nRoti canai 2.00\nZzz     18.40");
+assert.equal(lost2.items[3].suspect, "total");
+// Real dishes are not flagged just for being the dearest.
+assert.ok(parseReceipt("Teh ais 3.50\nRoti canai 2.00\nFish head curry 45.00").items.every((i) => !i.suspect));
+// Dish names that only look like the word stay dishes.
+assert.equal(parseReceipt("Potato wedges 8.90\nRoti telur 3.20").items.length, 2);
+
 // Real receipt 2 (POS screen): leading qty, codes, "RM" before prices, "(Chicken)" wrapped,
 // "Gross total" is the subtotal, SST listed before service and both on food only.
 const pos = parseReceipt(`Table: T05 (68896)
